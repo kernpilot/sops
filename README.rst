@@ -1,6 +1,19 @@
 SOPS: Secrets OPerationS
 ========================
 
+.. note::
+
+   **This is the kubehz age-only fork of sops.** Branch ``kubehz/age-only`` is
+   upstream tag ``v3.13.3`` with every key backend except age removed: no AWS KMS,
+   GCP KMS, Azure Key Vault, HuaweiCloud KMS, HashiCorp Vault or PGP, no CLI, no
+   gRPC key service, no ``publish`` and no audit log. The file format and the MAC
+   code are unchanged, so files with age recipients stay interoperable with the
+   upstream CLI. A file or a ``.sops.yaml`` rule that names a removed key type is
+   rejected with ``unsupported key type <x> (age-only build)``. lok8s links this
+   fork as a library through a ``replace`` directive. See
+   `kubehz/MERGE-GUIDE.md <kubehz/MERGE-GUIDE.md>`_ for what was removed and how
+   to merge a new upstream tag. Upstream: https://github.com/getsops/sops
+
 **SOPS** is an editor of encrypted files that supports YAML, JSON, ENV, INI and BINARY
 formats and encrypts with AWS KMS, GCP KMS, Azure Key Vault, HuaweiCloud KMS, age, and PGP.
 (`demo <https://www.youtube.com/watch?v=YTEVyLXFiq0>`_)

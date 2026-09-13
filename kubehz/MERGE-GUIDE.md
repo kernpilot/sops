@@ -1,0 +1,152 @@
+# Merge guide: the age-only fork of sops
+
+Read this before you merge an upstream tag into this repository. It is
+written for whoever does the merge, and it assumes no memory of why the
+fork exists.
+
+## What this fork is
+
+`github.com/kernpilot/sops` is a GitHub fork of `github.com/getsops/sops`.
+The branch `kubehz/age-only` is upstream tag `v3.13.3` with every key
+backend except age removed. The module path in `go.mod` is unchanged:
+`github.com/getsops/sops/v3`. Consumers point at this fork with a `replace`
+directive, so the import paths in their code stay upstream's.
+
+`main` is upstream's `main`. Do not push to it. All fork work happens on
+`kubehz/age-only`.
+
+## Why
+
+lok8s links sops as a library for `lo secrets` (age recipients only). The
+upstream module pulls the AWS, GCP, Azure, HuaweiCloud and Vault SDKs,
+gRPC, Protocol Buffers and their transitive graph into every binary that
+imports it. Measured on lok8s: about 15 to 18 MB of a 48 MB `lo` binary,
+and 468 of 1029 dependency packages. None of that code runs in lok8s.
+
+The fork keeps the file format and the MAC code byte for byte. Files
+encrypted by this fork decrypt with the upstream CLI, and the reverse holds
+for files that carry age recipients only.
+
+## What was deleted
+
+Directories, relative to the repository root:
+
+| Path | What it was |
+|---|---|
+| `kms/` | AWS KMS backend |
+| `gcpkms/` | GCP KMS backend |
+| `azkv/` | Azure Key Vault backend |
+| `hckms/` | HuaweiCloud KMS backend |
+| `hcvault/` | HashiCorp Vault transit backend |
+| `pgp/` | PGP backend (gpg agent, go-crypto) |
+| `publish/` | the `sops publish` destinations (S3, GCS, Vault) |
+| `audit/` | the PostgreSQL audit log (`lib/pq`) |
+| `cmd/sops/*.go`, `cmd/sops/subcommand/` | the CLI. `cmd/sops/common`, `cmd/sops/formats` and `cmd/sops/codes` stay because `decrypt` needs them |
+| `stores/dotenv/`, `stores/ini/` | the two stores lok8s does not read |
+| `keyservice/keyservice.proto`, `keyservice/*.pb.go` | the gRPC key service transport |
+| `functional-tests/`, `rust-toolchain.toml` | the Rust tests that drive the CLI |
+
+Edits inside packages that stay:
+
+| File | Change |
+|---|---|
+| `sops.go` | `DefaultDecryptionOrder` lists age only. The `audit` and `pgp` imports and the two `audit.SubmitEvent` calls are gone. |
+| `keys/unsupported.go` | New. `UnsupportedKeyTypeError` is the one error every trim below returns. |
+| `keyservice/types.go` | New. Plain Go structs with the field names of the generated code: `Key`, `Key_AgeKey`, `AgeKey`, `EncryptRequest`, `EncryptResponse`, `DecryptRequest`, `DecryptResponse`, `KeyServiceClient`, `KeyServiceServer`. Plus `Key_UnsupportedKey`. The `...grpc.CallOption` variadic is gone from the client interface. |
+| `keyservice/server.go` | Only the age case remains. Any other key type returns `UnsupportedKeyTypeError`. gRPC status errors became plain errors. |
+| `keyservice/keyservice.go` | `KeyFromMasterKey` maps age; every other `keys.MasterKey` becomes `Key_UnsupportedKey` instead of a panic. |
+| `stores/stores.go` | The `metadata` and `keygroup` structs keep the file-format fields `kms`, `gcp_kms`, `hckms`, `azure_kv`, `hc_vault` and `pgp`, typed as opaque maps. `internalKeygroups` rejects a non-empty one with `UnsupportedKeyTypeError`. They are never written. |
+| `config/config.go` | `keyGroup` keeps upstream's field names typed as `[]interface{}`; `creationRule` is unchanged. A matched rule that names a removed key type is rejected with `UnsupportedKeyTypeError`. `destination_rules`, `Config.Destination`, `Config.OmitExtensions`, `LoadDestinationRuleForFile` and the `Dotenv`/`INI` store configs are gone. |
+| `cmd/sops/common/common.go` | The dotenv and INI store constructors, the AWS KMS encryption-context bug fix, the key diff printer and the `urfave/cli` dependency are gone. `NewExitError` returns a local `ExitError` with the same `Error()` and `ExitCode()` methods. |
+| `cmd/sops/formats/formats.go` | `Dotenv` and `Ini` are gone from the `Format` enum. A `.env` or `.ini` path falls back to `Binary`. |
+| `version/version.go` | `PrintVersion` (the `urfave/cli` command) is gone. `Version` and `AIsNewerThanB` stay. |
+
+Tests: `config/config_test.go` and `stores/metadata_test.go` were rewritten
+with age fixtures because every upstream fixture used KMS or PGP. They keep
+upstream's cases and add the rejection of each removed key type.
+`sops_test.go` lost `TestSortKeyGroupIndices` (it ordered pgp and vault
+keys). `keyservice/server_test.go` tests the rejection instead of the KMS
+context conversion.
+
+## The behaviour contract
+
+1. A file that carries a `kms`, `gcp_kms`, `hckms`, `azure_kv`,
+   `hc_vault` or `pgp` recipient fails with
+   `unsupported key type <x> (age-only build)`. It never decrypts with a
+   subset of its recipients and it never dereferences nil.
+2. A `.sops.yaml` creation rule that matches the file and names one of
+   those key types fails with the same error. Rules that do not match are
+   not inspected.
+3. `age` files and rules behave as in upstream.
+
+`go test ./...` proves all three (`TestExtractMetadataRejectsUnsupportedKeyTypes`,
+`TestCreationRuleRejectsUnsupportedKeyTypes`, `TestServerRejectsUnsupportedKeyType`).
+
+## How to merge a new upstream tag
+
+Work on `kubehz/age-only`. Use a merge commit, never a rebase, so the
+history keeps the upstream tag reachable and the next merge is a
+three-way merge with a real base.
+
+```bash
+git fetch upstream --tags                  # getsops/sops
+git checkout kubehz/age-only
+git merge --no-ff v3.X.Y
+```
+
+Resolve the conflicts with these rules:
+
+1. Deleted directories come back as "added by them". Delete them again:
+   `git rm -r kms gcpkms azkv hckms hcvault pgp publish audit stores/dotenv stores/ini functional-tests`
+   and every file under `cmd/sops/` except `common/`, `formats/`, `codes/`.
+   Delete `keyservice/keyservice.proto` and `keyservice/*.pb.go`.
+2. For the files in the second table above, take upstream's side for
+   everything outside the described trim, then re-apply the trim. The trim
+   is small in every file; reading the fork's version next to upstream's
+   is faster than reading the diff.
+3. If upstream adds a key backend, it lands in the same places: a
+   directory, a case in `keyservice`, fields in `stores/stores.go`,
+   `config/config.go` and `keyservice/keyservice.proto`. Delete the
+   directory and add the new field name to the rejection lists in
+   `stores/stores.go` (`unsupportedKeyTypes`) and `config/config.go`
+   (`unsupportedKeyGroupType`, `unsupportedCreationRuleType`).
+4. If upstream changes the metadata struct in `stores/stores.go`, keep
+   the age fields and the opaque unsupported fields, and keep the
+   file-format field names exactly as upstream spells them.
+5. Never touch `aes/`, `shamir/`, the MAC code in `sops.go` or the
+   `stores/json` and `stores/yaml` emitters beyond what upstream changed.
+   Cross-tool compatibility with the upstream CLI depends on them.
+
+Then:
+
+```bash
+go mod tidy
+gofmt -l .
+go vet ./...
+go test ./...
+go list -deps ./... | grep -cE 'aws|cloud.google|azure|vault|grpc|protobuf|envoyproxy|opentelemetry|mongo'   # must print 0
+```
+
+Tag the result `v3.X.Y-age.N` (annotated), where `N` starts at 1 for each
+upstream version and increases for a re-release on the same base. Push the
+branch and the tag. Do not push `main`.
+
+## How lo consumes it
+
+lok8s `go.mod` carries:
+
+```
+require github.com/getsops/sops/v3 v3.13.3
+replace github.com/getsops/sops/v3 => github.com/kernpilot/sops/v3 v3.13.3-age.1
+```
+
+The `require` line keeps upstream's version so that `go mod tidy` and the
+Go proxy resolve the original module graph; the `replace` line swaps the
+source. To bump: change the tag in the `replace` line, run `go mod tidy`,
+then the lok8s gates (`make build build-full`, both test tags, lint, the
+parity harnesses, the cross-tool secrets tests against the pinned sops CLI).
+
+A `replace` directive applies to the main module only. `go install
+github.com/kernpilot/lok8s/cmd/lo@latest` builds against upstream sops and
+is not supported. Build `lo` from a checkout (`make build`) or take a
+release binary.
