@@ -56,10 +56,19 @@ Edits inside packages that stay:
 | `keyservice/server.go` | Only the age case remains. Any other key type returns `UnsupportedKeyTypeError`. gRPC status errors became plain errors. |
 | `keyservice/keyservice.go` | `KeyFromMasterKey` maps age; every other `keys.MasterKey` becomes `Key_UnsupportedKey` instead of a panic. |
 | `stores/stores.go` | The `metadata` and `keygroup` structs keep the file-format fields `kms`, `gcp_kms`, `hckms`, `azure_kv`, `hc_vault` and `pgp`, typed as opaque maps. `internalKeygroups` rejects a non-empty one with `UnsupportedKeyTypeError`. They are never written. |
-| `config/config.go` | `keyGroup` keeps upstream's field names typed as `[]interface{}`; `creationRule` is unchanged. A matched rule that names a removed key type is rejected with `UnsupportedKeyTypeError`. `destination_rules`, `Config.Destination`, `Config.OmitExtensions`, `LoadDestinationRuleForFile` and the `Dotenv`/`INI` store configs are gone. |
+| `config/config.go` | `keyGroup` keeps upstream's field names typed as `[]interface{}`; `creationRule` is unchanged. A matched rule that names a removed key type is rejected with `UnsupportedKeyTypeError` (`unsupportedKeyGroupType`, `unsupportedCreationRuleType`). The `invalid %s key configuration` messages from `getKeysWithValidation` keep upstream's labels (`pgp`, `kms`, `gcpkms`, `azure_keyvault`, `vault`): the table in `unsupportedCreationRuleType` carries that label next to the field name the rejection error reports. `destination_rules`, `Config.Destination`, `Config.OmitExtensions`, `LoadDestinationRuleForFile` and the `Dotenv`/`INI` store configs are gone. |
 | `cmd/sops/common/common.go` | The dotenv and INI store constructors, the AWS KMS encryption-context bug fix, the key diff printer and the `urfave/cli` dependency are gone. `NewExitError` returns a local `ExitError` with the same `Error()` and `ExitCode()` methods. |
 | `cmd/sops/formats/formats.go` | `Dotenv` and `Ini` are gone from the `Format` enum. A `.env` or `.ini` path falls back to `Binary`. |
+| `cmd/sops/formats/formats_test.go` | The `Dotenv` and `Ini` assertions now expect `Binary`; the explicit-format override case uses `json` instead of `ini`. |
+| `decrypt/decrypt.go` | Comment only: the doc of `Data` lists `json`, `yaml` and `binary` as the format strings. No code change. |
 | `version/version.go` | `PrintVersion` (the `urfave/cli` command) is gone. `Version` and `AIsNewerThanB` stay. |
+| `README.rst` | A note at the top says what this fork is and points here. The rest of the file is upstream's. |
+
+Kept untouched on purpose: `.github/workflows/*`, `Makefile`,
+`.goreleaser.yaml` and `docs/`. They still describe the upstream CLI and
+its release. GitHub Actions are disabled on the fork, so none of the
+workflows run. Taking upstream's side for them in a merge is always
+correct.
 
 Tests: `config/config_test.go` and `stores/metadata_test.go` were rewritten
 with age fixtures because every upstream fixture used KMS or PGP. They keep

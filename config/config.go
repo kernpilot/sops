@@ -320,19 +320,23 @@ func getKeysWithValidation(getKeysFunc func() ([]string, error), keyType string)
 
 // unsupportedCreationRuleType names the first flat key field of a creation
 // rule this build does not carry, in the order upstream converts them.
+// label is the keyType upstream passes to getKeysWithValidation, so the
+// `invalid %s key configuration` message stays byte-identical to upstream's;
+// name is the .sops.yaml field the rejection error reports.
 func unsupportedCreationRuleType(cRule *creationRule) error {
 	for _, entry := range []struct {
-		name string
-		get  func() ([]string, error)
+		name  string
+		label string
+		get   func() ([]string, error)
 	}{
-		{"pgp", cRule.GetPGPKeys},
-		{"kms", cRule.GetKMSKeys},
-		{"gcp_kms", cRule.GetGCPKMSKeys},
-		{"hckms", func() ([]string, error) { return cRule.HCKms, nil }},
-		{"azure_keyvault", cRule.GetAzureKeyVaultKeys},
-		{"hc_vault_transit_uri", cRule.GetVaultURIs},
+		{"pgp", "pgp", cRule.GetPGPKeys},
+		{"kms", "kms", cRule.GetKMSKeys},
+		{"gcp_kms", "gcpkms", cRule.GetGCPKMSKeys},
+		{"hckms", "hckms", func() ([]string, error) { return cRule.HCKms, nil }},
+		{"azure_keyvault", "azure_keyvault", cRule.GetAzureKeyVaultKeys},
+		{"hc_vault_transit_uri", "vault", cRule.GetVaultURIs},
 	} {
-		found, err := getKeysWithValidation(entry.get, entry.name)
+		found, err := getKeysWithValidation(entry.get, entry.label)
 		if err != nil {
 			return err
 		}
