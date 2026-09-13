@@ -5,18 +5,16 @@ import "strings"
 // Format is an enum type
 type Format int
 
+// This age-only build carries the binary, JSON and YAML stores. Upstream
+// also has Dotenv and Ini; a .env or .ini path falls back to Binary here.
 const (
 	Binary Format = iota
-	Dotenv
-	Ini
 	Json
 	Yaml
 )
 
 var stringToFormat = map[string]Format{
 	"binary": Binary,
-	"dotenv": Dotenv,
-	"ini":    Ini,
 	"json":   Json,
 	"yaml":   Yaml,
 }
@@ -41,16 +39,6 @@ func IsJSONFile(path string) bool {
 	return strings.HasSuffix(path, ".json")
 }
 
-// IsEnvFile returns true if a given file path corresponds to a .env file
-func IsEnvFile(path string) bool {
-	return strings.HasSuffix(path, ".env")
-}
-
-// IsIniFile returns true if a given file path corresponds to a INI file
-func IsIniFile(path string) bool {
-	return strings.HasSuffix(path, ".ini")
-}
-
 // FormatForPath returns the correct format given the path to a file
 func FormatForPath(path string) Format {
 	format := Binary // default
@@ -58,10 +46,6 @@ func FormatForPath(path string) Format {
 		format = Yaml
 	} else if IsJSONFile(path) {
 		format = Json
-	} else if IsEnvFile(path) {
-		format = Dotenv
-	} else if IsIniFile(path) {
-		format = Ini
 	}
 	return format
 }

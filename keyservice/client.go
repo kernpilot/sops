@@ -1,10 +1,6 @@
 package keyservice
 
-import (
-	"golang.org/x/net/context"
-
-	"google.golang.org/grpc"
-)
+import "context"
 
 // LocalClient is a key service client that performs all operations locally
 type LocalClient struct {
@@ -25,13 +21,13 @@ func NewCustomLocalClient(server KeyServiceServer) LocalClient {
 // Decrypt processes a decrypt request locally
 // See keyservice/server.go for more details
 func (c LocalClient) Decrypt(ctx context.Context,
-	req *DecryptRequest, opts ...grpc.CallOption) (*DecryptResponse, error) {
+	req *DecryptRequest) (*DecryptResponse, error) {
 	return c.Server.Decrypt(ctx, req)
 }
 
 // Encrypt processes an encrypt request locally
 // See keyservice/server.go for more details
 func (c LocalClient) Encrypt(ctx context.Context,
-	req *EncryptRequest, opts ...grpc.CallOption) (*EncryptResponse, error) {
+	req *EncryptRequest) (*EncryptResponse, error) {
 	return c.Server.Encrypt(ctx, req)
 }

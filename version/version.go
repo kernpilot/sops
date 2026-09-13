@@ -8,54 +8,12 @@ import (
 
 	"github.com/blang/semver"
 	"github.com/hashicorp/go-cleanhttp"
-	"github.com/urfave/cli"
 )
 
 // Version represents the value of the current semantic version.
 var Version = "3.13.3"
 
-// PrintVersion prints the current version of sops. If the flag
-// `--disable-version-check` is set or if the environment variable
-// SOPS_DISABLE_VERSION_CHECK is set to a value that is considered
-// true by https://pkg.go.dev/strconv#ParseBool, the function will
-// not attempt to retrieve the latest version from the GitHub API.
-//
-// If the flag is not set, the function will attempt to retrieve
-// the latest version from the GitHub API and compare it to the
-// current version. If the latest version is newer, the function
-// will print a message to stdout.
-func PrintVersion(c *cli.Context) {
-	out := strings.Builder{}
-
-	out.WriteString(fmt.Sprintf("%s %s", c.App.Name, c.App.Version))
-
-	if c.Bool("disable-version-check") && !c.Bool("check-for-updates") {
-		out.WriteString("\n")
-	} else {
-		upstreamVersion, upstreamURL, err := RetrieveLatestReleaseVersion()
-		if err != nil {
-			out.WriteString(fmt.Sprintf("\n[warning] failed to retrieve latest version from upstream: %v\n", err))
-		} else {
-			outdated, err := AIsNewerThanB(upstreamVersion, Version)
-			if err != nil {
-				out.WriteString(fmt.Sprintf("\n[warning] failed to compare current version with latest: %v\n", err))
-			} else {
-				if outdated {
-					out.WriteString(fmt.Sprintf("\n[info] a new version of sops (%s) is available, you can update by visiting: %s\n", upstreamVersion, upstreamURL))
-				} else {
-					out.WriteString(" (latest)\n")
-				}
-			}
-		}
-		if !c.Bool("check-for-updates") {
-			out.WriteString(
-				"\n[warning] Note that in a future version, sops will no longer check whether the current version is the latest when asking for sops' version." +
-					" If you want to explicitly check for the latest version, add the `--check-for-updates` option to `sops --version`." +
-					" This will hide this deprecation warning and will always check, even if the default behavior changes in the future.\n")
-		}
-	}
-	fmt.Fprintf(c.App.Writer, "%s", out.String())
-}
+// PrintVersion was removed in this age-only build together with the CLI.
 
 // AIsNewerThanB compares two semantic versions and returns true if A is newer
 // than B. The function will return an error if either version is not a valid

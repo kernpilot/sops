@@ -52,18 +52,18 @@ import (
 	"golang.org/x/net/context"
 
 	"github.com/getsops/sops/v3/age"
-	"github.com/getsops/sops/v3/audit"
 	"github.com/getsops/sops/v3/keys"
 	"github.com/getsops/sops/v3/keyservice"
 	"github.com/getsops/sops/v3/logging"
-	"github.com/getsops/sops/v3/pgp"
 	"github.com/getsops/sops/v3/shamir"
 )
 
 // DefaultUnencryptedSuffix is the default suffix a TreeItem key has to end with for sops to leave its Value unencrypted
 const DefaultUnencryptedSuffix = "_unencrypted"
 
-var DefaultDecryptionOrder = []string{age.KeyTypeIdentifier, pgp.KeyTypeIdentifier}
+// DefaultDecryptionOrder lists the key types to try first. This age-only
+// build carries age only; upstream lists age, then pgp.
+var DefaultDecryptionOrder = []string{age.KeyTypeIdentifier}
 
 type sopsError string
 
@@ -521,9 +521,6 @@ func (tree Tree) shouldBeEncrypted(path []string, commentsStack [][]string, isCo
 // (all values if MACOnlyEncrypted is false, or only over values which end
 // up encrypted if MACOnlyEncrypted is true).
 func (tree Tree) Encrypt(key []byte, cipher Cipher) (string, error) {
-	audit.SubmitEvent(audit.EncryptEvent{
-		File: tree.FilePath,
-	})
 	hash := sha512.New()
 	if tree.Metadata.MACOnlyEncrypted {
 		// We initialize with known set of bytes so that a MAC with this setting
@@ -586,9 +583,6 @@ func (tree Tree) Encrypt(key []byte, cipher Cipher) (string, error) {
 // up decrypted if MACOnlyEncrypted is true).
 func (tree Tree) Decrypt(key []byte, cipher Cipher) (string, error) {
 	log.Debug("Decrypting tree")
-	audit.SubmitEvent(audit.DecryptEvent{
-		File: tree.FilePath,
-	})
 	hash := sha512.New()
 	if tree.Metadata.MACOnlyEncrypted {
 		// We initialize with known set of bytes so that a MAC with this setting

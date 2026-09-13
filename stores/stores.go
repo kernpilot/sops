@@ -17,12 +17,7 @@ import (
 
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/age"
-	"github.com/getsops/sops/v3/azkv"
-	"github.com/getsops/sops/v3/gcpkms"
-	"github.com/getsops/sops/v3/hckms"
-	"github.com/getsops/sops/v3/hcvault"
-	"github.com/getsops/sops/v3/kms"
-	"github.com/getsops/sops/v3/pgp"
+	"github.com/getsops/sops/v3/keys"
 )
 
 const (
@@ -34,83 +29,50 @@ const (
 // This struct is just used for serialization, and SOPS uses another struct internally, sops.Metadata. It exists
 // in order to allow the binary format to stay backwards compatible over time, but at the same time allow the internal
 // representation SOPS uses to change over time.
+//
+// This age-only build keeps the file format of upstream. The fields of the
+// key types it does not carry (kms, gcp_kms, hckms, azure_kv, hc_vault, pgp)
+// are still decoded so that a file which carries one of them is rejected
+// with keys.UnsupportedKeyTypeError instead of being read with fewer
+// recipients than it declares. They are never written.
 type metadata struct {
-	ShamirThreshold           int         `mapstructure:"shamir_threshold,omitempty"`
-	KeyGroups                 []keygroup  `mapstructure:"key_groups,omitempty,deep"`
-	KMSKeys                   []kmskey    `mapstructure:"kms,omitempty,deep"`
-	GCPKMSKeys                []gcpkmskey `mapstructure:"gcp_kms,omitempty,deep"`
-	HCKmsKeys                 []hckmskey  `mapstructure:"hckms,omitempty,deep"`
-	AzureKeyVaultKeys         []azkvkey   `mapstructure:"azure_kv,omitempty,deep"`
-	VaultKeys                 []vaultkey  `mapstructure:"hc_vault,omitempty,deep"`
-	AgeKeys                   []agekey    `mapstructure:"age,omitempty,deep"`
-	LastModified              string      `mapstructure:"lastmodified"`
-	MessageAuthenticationCode string      `mapstructure:"mac"`
-	PGPKeys                   []pgpkey    `mapstructure:"pgp,omitempty,deep"`
-	UnencryptedSuffix         string      `mapstructure:"unencrypted_suffix,omitempty"`
-	EncryptedSuffix           string      `mapstructure:"encrypted_suffix,omitempty"`
-	UnencryptedRegex          string      `mapstructure:"unencrypted_regex,omitempty"`
-	EncryptedRegex            string      `mapstructure:"encrypted_regex,omitempty"`
-	UnencryptedCommentRegex   string      `mapstructure:"unencrypted_comment_regex,omitempty"`
-	EncryptedCommentRegex     string      `mapstructure:"encrypted_comment_regex,omitempty"`
-	MACOnlyEncrypted          bool        `mapstructure:"mac_only_encrypted,omitempty"`
-	Version                   string      `mapstructure:"version"`
+	ShamirThreshold           int              `mapstructure:"shamir_threshold,omitempty"`
+	KeyGroups                 []keygroup       `mapstructure:"key_groups,omitempty,deep"`
+	KMSKeys                   []unsupportedkey `mapstructure:"kms,omitempty"`
+	GCPKMSKeys                []unsupportedkey `mapstructure:"gcp_kms,omitempty"`
+	HCKmsKeys                 []unsupportedkey `mapstructure:"hckms,omitempty"`
+	AzureKeyVaultKeys         []unsupportedkey `mapstructure:"azure_kv,omitempty"`
+	VaultKeys                 []unsupportedkey `mapstructure:"hc_vault,omitempty"`
+	AgeKeys                   []agekey         `mapstructure:"age,omitempty,deep"`
+	LastModified              string           `mapstructure:"lastmodified"`
+	MessageAuthenticationCode string           `mapstructure:"mac"`
+	PGPKeys                   []unsupportedkey `mapstructure:"pgp,omitempty"`
+	UnencryptedSuffix         string           `mapstructure:"unencrypted_suffix,omitempty"`
+	EncryptedSuffix           string           `mapstructure:"encrypted_suffix,omitempty"`
+	UnencryptedRegex          string           `mapstructure:"unencrypted_regex,omitempty"`
+	EncryptedRegex            string           `mapstructure:"encrypted_regex,omitempty"`
+	UnencryptedCommentRegex   string           `mapstructure:"unencrypted_comment_regex,omitempty"`
+	EncryptedCommentRegex     string           `mapstructure:"encrypted_comment_regex,omitempty"`
+	MACOnlyEncrypted          bool             `mapstructure:"mac_only_encrypted,omitempty"`
+	Version                   string           `mapstructure:"version"`
 }
 
 type keygroup struct {
-	PGPKeys           []pgpkey    `mapstructure:"pgp,omitempty,deep"`
-	KMSKeys           []kmskey    `mapstructure:"kms,omitempty,deep"`
-	GCPKMSKeys        []gcpkmskey `mapstructure:"gcp_kms,omitempty,deep"`
-	HCKmsKeys         []hckmskey  `mapstructure:"hckms,omitempty,deep"`
-	AzureKeyVaultKeys []azkvkey   `mapstructure:"azure_kv,omitempty,deep"`
-	VaultKeys         []vaultkey  `mapstructure:"hc_vault,deep"`
-	AgeKeys           []agekey    `mapstructure:"age,deep"`
+	PGPKeys           []unsupportedkey `mapstructure:"pgp,omitempty"`
+	KMSKeys           []unsupportedkey `mapstructure:"kms,omitempty"`
+	GCPKMSKeys        []unsupportedkey `mapstructure:"gcp_kms,omitempty"`
+	HCKmsKeys         []unsupportedkey `mapstructure:"hckms,omitempty"`
+	AzureKeyVaultKeys []unsupportedkey `mapstructure:"azure_kv,omitempty"`
+	VaultKeys         []unsupportedkey `mapstructure:"hc_vault,omitempty"`
+	AgeKeys           []agekey         `mapstructure:"age,deep"`
 }
 
-type pgpkey struct {
-	CreatedAt        string `mapstructure:"created_at"`
-	EncryptedDataKey string `mapstructure:"enc"`
-	Fingerprint      string `mapstructure:"fp"`
-}
-
-type kmskey struct {
-	Arn              string             `mapstructure:"arn"`
-	Role             string             `mapstructure:"role,omitempty"`
-	Context          map[string]*string `mapstructure:"context,omitempty"`
-	CreatedAt        string             `mapstructure:"created_at"`
-	EncryptedDataKey string             `mapstructure:"enc"`
-	AwsProfile       string             `mapstructure:"aws_profile"`
-}
-
-type gcpkmskey struct {
-	ResourceID       string `mapstructure:"resource_id"`
-	CreatedAt        string `mapstructure:"created_at"`
-	EncryptedDataKey string `mapstructure:"enc"`
-}
-
-type vaultkey struct {
-	VaultAddress     string `mapstructure:"vault_address"`
-	EnginePath       string `mapstructure:"engine_path"`
-	KeyName          string `mapstructure:"key_name"`
-	CreatedAt        string `mapstructure:"created_at"`
-	EncryptedDataKey string `mapstructure:"enc"`
-}
-
-type azkvkey struct {
-	VaultURL         string `mapstructure:"vault_url"`
-	Name             string `mapstructure:"name"`
-	Version          string `mapstructure:"version"`
-	CreatedAt        string `mapstructure:"created_at"`
-	EncryptedDataKey string `mapstructure:"enc"`
-}
+// unsupportedkey is the entry of a key type this build does not carry. The
+// content is not interpreted; a non-empty list is enough to reject the file.
+type unsupportedkey map[string]interface{}
 
 type agekey struct {
 	Recipient        string `mapstructure:"recipient"`
-	EncryptedDataKey string `mapstructure:"enc"`
-}
-
-type hckmskey struct {
-	KeyID            string `mapstructure:"key_id"`
-	CreatedAt        string `mapstructure:"created_at"`
 	EncryptedDataKey string `mapstructure:"enc"`
 }
 
@@ -131,104 +93,15 @@ func metadataFromInternal(sopsMetadata sops.Metadata) metadata {
 	m.ShamirThreshold = sopsMetadata.ShamirThreshold
 	if len(sopsMetadata.KeyGroups) == 1 {
 		group := sopsMetadata.KeyGroups[0]
-		m.PGPKeys = pgpKeysFromGroup(group)
-		m.KMSKeys = kmsKeysFromGroup(group)
-		m.GCPKMSKeys = gcpkmsKeysFromGroup(group)
-		m.HCKmsKeys = hckmsKeysFromGroup(group)
-		m.VaultKeys = vaultKeysFromGroup(group)
-		m.AzureKeyVaultKeys = azkvKeysFromGroup(group)
 		m.AgeKeys = ageKeysFromGroup(group)
 	} else {
 		for _, group := range sopsMetadata.KeyGroups {
 			m.KeyGroups = append(m.KeyGroups, keygroup{
-				KMSKeys:           kmsKeysFromGroup(group),
-				PGPKeys:           pgpKeysFromGroup(group),
-				GCPKMSKeys:        gcpkmsKeysFromGroup(group),
-				HCKmsKeys:         hckmsKeysFromGroup(group),
-				VaultKeys:         vaultKeysFromGroup(group),
-				AzureKeyVaultKeys: azkvKeysFromGroup(group),
-				AgeKeys:           ageKeysFromGroup(group),
+				AgeKeys: ageKeysFromGroup(group),
 			})
 		}
 	}
 	return m
-}
-
-func pgpKeysFromGroup(group sops.KeyGroup) (keys []pgpkey) {
-	for _, key := range group {
-		switch key := key.(type) {
-		case *pgp.MasterKey:
-			keys = append(keys, pgpkey{
-				Fingerprint:      key.Fingerprint,
-				EncryptedDataKey: key.EncryptedKey,
-				CreatedAt:        key.CreationDate.Format(time.RFC3339),
-			})
-		}
-	}
-	return
-}
-
-func kmsKeysFromGroup(group sops.KeyGroup) (keys []kmskey) {
-	for _, key := range group {
-		switch key := key.(type) {
-		case *kms.MasterKey:
-			keys = append(keys, kmskey{
-				Arn:              key.Arn,
-				CreatedAt:        key.CreationDate.Format(time.RFC3339),
-				EncryptedDataKey: key.EncryptedKey,
-				Context:          key.EncryptionContext,
-				Role:             key.Role,
-				AwsProfile:       key.AwsProfile,
-			})
-		}
-	}
-	return
-}
-
-func gcpkmsKeysFromGroup(group sops.KeyGroup) (keys []gcpkmskey) {
-	for _, key := range group {
-		switch key := key.(type) {
-		case *gcpkms.MasterKey:
-			keys = append(keys, gcpkmskey{
-				ResourceID:       key.ResourceID,
-				CreatedAt:        key.CreationDate.Format(time.RFC3339),
-				EncryptedDataKey: key.EncryptedKey,
-			})
-		}
-	}
-	return
-}
-
-func vaultKeysFromGroup(group sops.KeyGroup) (keys []vaultkey) {
-	for _, key := range group {
-		switch key := key.(type) {
-		case *hcvault.MasterKey:
-			keys = append(keys, vaultkey{
-				VaultAddress:     key.VaultAddress,
-				EnginePath:       key.EnginePath,
-				KeyName:          key.KeyName,
-				CreatedAt:        key.CreationDate.Format(time.RFC3339),
-				EncryptedDataKey: key.EncryptedKey,
-			})
-		}
-	}
-	return
-}
-
-func azkvKeysFromGroup(group sops.KeyGroup) (keys []azkvkey) {
-	for _, key := range group {
-		switch key := key.(type) {
-		case *azkv.MasterKey:
-			keys = append(keys, azkvkey{
-				VaultURL:         key.VaultURL,
-				Name:             key.Name,
-				Version:          key.Version,
-				CreatedAt:        key.CreationDate.Format(time.RFC3339),
-				EncryptedDataKey: key.EncryptedKey,
-			})
-		}
-	}
-	return
 }
 
 func ageKeysFromGroup(group sops.KeyGroup) (keys []agekey) {
@@ -237,20 +110,6 @@ func ageKeysFromGroup(group sops.KeyGroup) (keys []agekey) {
 		case *age.MasterKey:
 			keys = append(keys, agekey{
 				Recipient:        key.Recipient,
-				EncryptedDataKey: key.EncryptedKey,
-			})
-		}
-	}
-	return
-}
-
-func hckmsKeysFromGroup(group sops.KeyGroup) (keys []hckmskey) {
-	for _, key := range group {
-		switch key := key.(type) {
-		case *hckms.MasterKey:
-			keys = append(keys, hckmskey{
-				KeyID:            key.KeyID,
-				CreatedAt:        key.CreationDate.Format(time.RFC3339),
 				EncryptedDataKey: key.EncryptedKey,
 			})
 		}
@@ -312,50 +171,40 @@ func (m *metadata) ToInternal() (sops.Metadata, error) {
 	}, nil
 }
 
-func internalGroupFrom(kmsKeys []kmskey, pgpKeys []pgpkey, gcpKmsKeys []gcpkmskey, hckmsKeys []hckmskey, azkvKeys []azkvkey, vaultKeys []vaultkey, ageKeys []agekey) (sops.KeyGroup, error) {
+// unsupportedKeyTypes lists the key types this build does not carry, in the
+// order upstream converts them, so the error names the first one found.
+type unsupportedKeyTypes struct {
+	kms, gcpkms, hckms, azkv, vault, pgp []unsupportedkey
+}
+
+func (u unsupportedKeyTypes) check() error {
+	for _, entry := range []struct {
+		name string
+		keys []unsupportedkey
+	}{
+		{"kms", u.kms},
+		{"gcp_kms", u.gcpkms},
+		{"hckms", u.hckms},
+		{"azure_kv", u.azkv},
+		{"hc_vault", u.vault},
+		{"pgp", u.pgp},
+	} {
+		if len(entry.keys) > 0 {
+			return &keys.UnsupportedKeyTypeError{KeyType: entry.name}
+		}
+	}
+	return nil
+}
+
+func (u unsupportedKeyTypes) any() bool {
+	return len(u.kms) > 0 || len(u.gcpkms) > 0 || len(u.hckms) > 0 || len(u.azkv) > 0 || len(u.vault) > 0 || len(u.pgp) > 0
+}
+
+func internalGroupFrom(unsupported unsupportedKeyTypes, ageKeys []agekey) (sops.KeyGroup, error) {
+	if err := unsupported.check(); err != nil {
+		return nil, err
+	}
 	var internalGroup sops.KeyGroup
-	for _, kmsKey := range kmsKeys {
-		k, err := kmsKey.toInternal()
-		if err != nil {
-			return nil, err
-		}
-		internalGroup = append(internalGroup, k)
-	}
-	for _, gcpKmsKey := range gcpKmsKeys {
-		k, err := gcpKmsKey.toInternal()
-		if err != nil {
-			return nil, err
-		}
-		internalGroup = append(internalGroup, k)
-	}
-	for _, hckmsKey := range hckmsKeys {
-		k, err := hckmsKey.toInternal()
-		if err != nil {
-			return nil, err
-		}
-		internalGroup = append(internalGroup, k)
-	}
-	for _, azkvKey := range azkvKeys {
-		k, err := azkvKey.toInternal()
-		if err != nil {
-			return nil, err
-		}
-		internalGroup = append(internalGroup, k)
-	}
-	for _, vaultKey := range vaultKeys {
-		k, err := vaultKey.toInternal()
-		if err != nil {
-			return nil, err
-		}
-		internalGroup = append(internalGroup, k)
-	}
-	for _, pgpKey := range pgpKeys {
-		k, err := pgpKey.toInternal()
-		if err != nil {
-			return nil, err
-		}
-		internalGroup = append(internalGroup, k)
-	}
 	for _, ageKey := range ageKeys {
 		k, err := ageKey.toInternal()
 		if err != nil {
@@ -368,8 +217,9 @@ func internalGroupFrom(kmsKeys []kmskey, pgpKeys []pgpkey, gcpKmsKeys []gcpkmske
 
 func (m *metadata) internalKeygroups() ([]sops.KeyGroup, error) {
 	var internalGroups []sops.KeyGroup
-	if len(m.PGPKeys) > 0 || len(m.KMSKeys) > 0 || len(m.GCPKMSKeys) > 0 || len(m.HCKmsKeys) > 0 || len(m.AzureKeyVaultKeys) > 0 || len(m.VaultKeys) > 0 || len(m.AgeKeys) > 0 {
-		internalGroup, err := internalGroupFrom(m.KMSKeys, m.PGPKeys, m.GCPKMSKeys, m.HCKmsKeys, m.AzureKeyVaultKeys, m.VaultKeys, m.AgeKeys)
+	flat := unsupportedKeyTypes{m.KMSKeys, m.GCPKMSKeys, m.HCKmsKeys, m.AzureKeyVaultKeys, m.VaultKeys, m.PGPKeys}
+	if flat.any() || len(m.AgeKeys) > 0 {
+		internalGroup, err := internalGroupFrom(flat, m.AgeKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -377,7 +227,8 @@ func (m *metadata) internalKeygroups() ([]sops.KeyGroup, error) {
 		return internalGroups, nil
 	} else if len(m.KeyGroups) > 0 {
 		for _, group := range m.KeyGroups {
-			internalGroup, err := internalGroupFrom(group.KMSKeys, group.PGPKeys, group.GCPKMSKeys, group.HCKmsKeys, group.AzureKeyVaultKeys, group.VaultKeys, group.AgeKeys)
+			nested := unsupportedKeyTypes{group.KMSKeys, group.GCPKMSKeys, group.HCKmsKeys, group.AzureKeyVaultKeys, group.VaultKeys, group.PGPKeys}
+			internalGroup, err := internalGroupFrom(nested, group.AgeKeys)
 			if err != nil {
 				return nil, err
 			}
@@ -389,92 +240,11 @@ func (m *metadata) internalKeygroups() ([]sops.KeyGroup, error) {
 	}
 }
 
-func (kmsKey *kmskey) toInternal() (*kms.MasterKey, error) {
-	creationDate, err := time.Parse(time.RFC3339, kmsKey.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &kms.MasterKey{
-		Role:              kmsKey.Role,
-		EncryptionContext: kmsKey.Context,
-		EncryptedKey:      kmsKey.EncryptedDataKey,
-		CreationDate:      creationDate,
-		Arn:               kmsKey.Arn,
-		AwsProfile:        kmsKey.AwsProfile,
-	}, nil
-}
-
-func (gcpKmsKey *gcpkmskey) toInternal() (*gcpkms.MasterKey, error) {
-	creationDate, err := time.Parse(time.RFC3339, gcpKmsKey.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &gcpkms.MasterKey{
-		ResourceID:   gcpKmsKey.ResourceID,
-		EncryptedKey: gcpKmsKey.EncryptedDataKey,
-		CreationDate: creationDate,
-	}, nil
-}
-
-func (azkvKey *azkvkey) toInternal() (*azkv.MasterKey, error) {
-	creationDate, err := time.Parse(time.RFC3339, azkvKey.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &azkv.MasterKey{
-		VaultURL:     azkvKey.VaultURL,
-		Name:         azkvKey.Name,
-		Version:      azkvKey.Version,
-		EncryptedKey: azkvKey.EncryptedDataKey,
-		CreationDate: creationDate,
-	}, nil
-}
-
-func (vaultKey *vaultkey) toInternal() (*hcvault.MasterKey, error) {
-	creationDate, err := time.Parse(time.RFC3339, vaultKey.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &hcvault.MasterKey{
-		VaultAddress: vaultKey.VaultAddress,
-		EnginePath:   vaultKey.EnginePath,
-		KeyName:      vaultKey.KeyName,
-		CreationDate: creationDate,
-		EncryptedKey: vaultKey.EncryptedDataKey,
-	}, nil
-}
-
-func (pgpKey *pgpkey) toInternal() (*pgp.MasterKey, error) {
-	creationDate, err := time.Parse(time.RFC3339, pgpKey.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &pgp.MasterKey{
-		EncryptedKey: pgpKey.EncryptedDataKey,
-		CreationDate: creationDate,
-		Fingerprint:  pgpKey.Fingerprint,
-	}, nil
-}
-
 func (ageKey *agekey) toInternal() (*age.MasterKey, error) {
 	return &age.MasterKey{
 		EncryptedKey: ageKey.EncryptedDataKey,
 		Recipient:    ageKey.Recipient,
 	}, nil
-}
-
-func (hckmsKey *hckmskey) toInternal() (*hckms.MasterKey, error) {
-	creationDate, err := time.Parse(time.RFC3339, hckmsKey.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	key, err := hckms.NewMasterKey(hckmsKey.KeyID)
-	if err != nil {
-		return nil, err
-	}
-	key.EncryptedKey = hckmsKey.EncryptedDataKey
-	key.CreationDate = creationDate
-	return key, nil
 }
 
 // ExampleComplexTree is an example sops.Tree object exhibiting complex relationships

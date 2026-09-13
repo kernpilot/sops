@@ -13,13 +13,7 @@ import (
 
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/age"
-	"github.com/getsops/sops/v3/azkv"
-	"github.com/getsops/sops/v3/gcpkms"
-	"github.com/getsops/sops/v3/hckms"
-	"github.com/getsops/sops/v3/hcvault"
-	"github.com/getsops/sops/v3/kms"
-	"github.com/getsops/sops/v3/pgp"
-	"github.com/getsops/sops/v3/publish"
+	"github.com/getsops/sops/v3/keys"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -99,10 +93,6 @@ func FindConfigFile(start string) (string, error) {
 	return result.Path, err
 }
 
-type DotenvStoreConfig struct{}
-
-type INIStoreConfig struct{}
-
 type JSONStoreConfig struct {
 	Indent int `yaml:"indent"`
 }
@@ -116,63 +106,31 @@ type YAMLStoreConfig struct {
 }
 
 type StoresConfig struct {
-	Dotenv     DotenvStoreConfig     `yaml:"dotenv"`
-	INI        INIStoreConfig        `yaml:"ini"`
 	JSONBinary JSONBinaryStoreConfig `yaml:"json_binary"`
 	JSON       JSONStoreConfig       `yaml:"json"`
 	YAML       YAMLStoreConfig       `yaml:"yaml"`
 }
 
+// configFile is the .sops.yaml file. This age-only build reads creation
+// rules only; upstream's destination_rules (the publish command) are not
+// parsed.
 type configFile struct {
-	CreationRules    []creationRule    `yaml:"creation_rules"`
-	DestinationRules []destinationRule `yaml:"destination_rules"`
-	Stores           StoresConfig      `yaml:"stores"`
+	CreationRules []creationRule `yaml:"creation_rules"`
+	Stores        StoresConfig   `yaml:"stores"`
 }
 
+// keyGroup keeps upstream's field names so that a .sops.yaml which names a
+// key type this build does not carry is rejected with a clear error instead
+// of being read with fewer recipients than it declares.
 type keyGroup struct {
-	Merge   []keyGroup   `yaml:"merge"`
-	KMS     []kmsKey     `yaml:"kms"`
-	GCPKMS  []gcpKmsKey  `yaml:"gcp_kms"`
-	HCKms   []hckmsKey   `yaml:"hckms"`
-	AzureKV []azureKVKey `yaml:"azure_keyvault"`
-	Vault   []string     `yaml:"hc_vault"`
-	Age     []string     `yaml:"age"`
-	PGP     []string     `yaml:"pgp"`
-}
-
-type gcpKmsKey struct {
-	ResourceID string `yaml:"resource_id"`
-}
-
-type kmsKey struct {
-	Arn        string             `yaml:"arn"`
-	Role       string             `yaml:"role,omitempty"`
-	Context    map[string]*string `yaml:"context"`
-	AwsProfile string             `yaml:"aws_profile"`
-}
-
-type azureKVKey struct {
-	VaultURL string `yaml:"vaultUrl"`
-	Key      string `yaml:"key"`
-	Version  string `yaml:"version"`
-}
-
-type hckmsKey struct {
-	KeyID string `yaml:"key_id"`
-}
-
-type destinationRule struct {
-	PathRegex        string       `yaml:"path_regex"`
-	S3Bucket         string       `yaml:"s3_bucket"`
-	S3Prefix         string       `yaml:"s3_prefix"`
-	GCSBucket        string       `yaml:"gcs_bucket"`
-	GCSPrefix        string       `yaml:"gcs_prefix"`
-	VaultPath        string       `yaml:"vault_path"`
-	VaultAddress     string       `yaml:"vault_address"`
-	VaultKVMountName string       `yaml:"vault_kv_mount_name"`
-	VaultKVVersion   int          `yaml:"vault_kv_version"`
-	RecreationRule   creationRule `yaml:"recreation_rule,omitempty"`
-	OmitExtensions   bool         `yaml:"omit_extensions"`
+	Merge   []keyGroup    `yaml:"merge"`
+	KMS     []interface{} `yaml:"kms"`
+	GCPKMS  []interface{} `yaml:"gcp_kms"`
+	HCKms   []interface{} `yaml:"hckms"`
+	AzureKV []interface{} `yaml:"azure_keyvault"`
+	Vault   []interface{} `yaml:"hc_vault"`
+	Age     []string      `yaml:"age"`
+	PGP     []interface{} `yaml:"pgp"`
 }
 
 type creationRule struct {
@@ -286,8 +244,6 @@ type Config struct {
 	UnencryptedCommentRegex string
 	EncryptedCommentRegex   string
 	MACOnlyEncrypted        bool
-	Destination             publish.Destination
-	OmitExtensions          bool
 }
 
 func deduplicateKeygroup(group sops.KeyGroup) sops.KeyGroup {
@@ -308,6 +264,27 @@ func deduplicateKeygroup(group sops.KeyGroup) sops.KeyGroup {
 	return deduplicatedKeygroup
 }
 
+// unsupportedKeyGroupType names the first key type in a key group this
+// build does not carry, in the order upstream converts them.
+func unsupportedKeyGroupType(group keyGroup) error {
+	for _, entry := range []struct {
+		name string
+		n    int
+	}{
+		{"pgp", len(group.PGP)},
+		{"kms", len(group.KMS)},
+		{"gcp_kms", len(group.GCPKMS)},
+		{"hckms", len(group.HCKms)},
+		{"azure_keyvault", len(group.AzureKV)},
+		{"hc_vault", len(group.Vault)},
+	} {
+		if entry.n > 0 {
+			return &keys.UnsupportedKeyTypeError{KeyType: entry.name}
+		}
+	}
+	return nil
+}
+
 func extractMasterKeys(group keyGroup) (sops.KeyGroup, error) {
 	var keyGroup sops.KeyGroup
 	for _, k := range group.Merge {
@@ -318,6 +295,9 @@ func extractMasterKeys(group keyGroup) (sops.KeyGroup, error) {
 		keyGroup = append(keyGroup, subKeyGroup...)
 	}
 
+	if err := unsupportedKeyGroupType(group); err != nil {
+		return nil, err
+	}
 	for _, k := range group.Age {
 		keys, err := age.MasterKeysFromRecipients(k)
 		if err != nil {
@@ -325,36 +305,6 @@ func extractMasterKeys(group keyGroup) (sops.KeyGroup, error) {
 		}
 		for _, key := range keys {
 			keyGroup = append(keyGroup, key)
-		}
-	}
-	for _, k := range group.PGP {
-		keyGroup = append(keyGroup, pgp.NewMasterKeyFromFingerprint(k))
-	}
-	for _, k := range group.KMS {
-		keyGroup = append(keyGroup, kms.NewMasterKeyWithProfile(k.Arn, k.Role, k.Context, k.AwsProfile))
-	}
-	for _, k := range group.GCPKMS {
-		keyGroup = append(keyGroup, gcpkms.NewMasterKeyFromResourceID(k.ResourceID))
-	}
-	for _, k := range group.HCKms {
-		key, err := hckms.NewMasterKey(k.KeyID)
-		if err != nil {
-			return nil, err
-		}
-		keyGroup = append(keyGroup, key)
-	}
-	for _, k := range group.AzureKV {
-		if key, err := azkv.NewMasterKeyWithOptionalVersion(k.VaultURL, k.Key, k.Version); err == nil {
-			keyGroup = append(keyGroup, key)
-		} else {
-			return nil, err
-		}
-	}
-	for _, k := range group.Vault {
-		if masterKey, err := hcvault.NewMasterKeyFromURI(k); err == nil {
-			keyGroup = append(keyGroup, masterKey)
-		} else {
-			return nil, err
 		}
 	}
 	return deduplicateKeygroup(keyGroup), nil
@@ -366,6 +316,31 @@ func getKeysWithValidation(getKeysFunc func() ([]string, error), keyType string)
 		return nil, fmt.Errorf("invalid %s key configuration: %w", keyType, err)
 	}
 	return keys, nil
+}
+
+// unsupportedCreationRuleType names the first flat key field of a creation
+// rule this build does not carry, in the order upstream converts them.
+func unsupportedCreationRuleType(cRule *creationRule) error {
+	for _, entry := range []struct {
+		name string
+		get  func() ([]string, error)
+	}{
+		{"pgp", cRule.GetPGPKeys},
+		{"kms", cRule.GetKMSKeys},
+		{"gcp_kms", cRule.GetGCPKMSKeys},
+		{"hckms", func() ([]string, error) { return cRule.HCKms, nil }},
+		{"azure_keyvault", cRule.GetAzureKeyVaultKeys},
+		{"hc_vault_transit_uri", cRule.GetVaultURIs},
+	} {
+		found, err := getKeysWithValidation(entry.get, entry.name)
+		if err != nil {
+			return err
+		}
+		if len(found) > 0 {
+			return &keys.UnsupportedKeyTypeError{KeyType: entry.name}
+		}
+	}
+	return nil
 }
 
 func getKeyGroupsFromCreationRule(cRule *creationRule, kmsEncryptionContext map[string]*string) ([]sops.KeyGroup, error) {
@@ -395,55 +370,8 @@ func getKeyGroupsFromCreationRule(cRule *creationRule, kmsEncryptionContext map[
 				}
 			}
 		}
-		pgpKeys, err := getKeysWithValidation(cRule.GetPGPKeys, "pgp")
-		if err != nil {
+		if err := unsupportedCreationRuleType(cRule); err != nil {
 			return nil, err
-		}
-		for _, k := range pgp.MasterKeysFromFingerprintString(strings.Join(pgpKeys, ",")) {
-			keyGroup = append(keyGroup, k)
-		}
-		kmsKeys, err := getKeysWithValidation(cRule.GetKMSKeys, "kms")
-		if err != nil {
-			return nil, err
-		}
-		for _, k := range kms.MasterKeysFromArnString(strings.Join(kmsKeys, ","), kmsEncryptionContext, cRule.AwsProfile) {
-			keyGroup = append(keyGroup, k)
-		}
-		gcpkmsKeys, err := getKeysWithValidation(cRule.GetGCPKMSKeys, "gcpkms")
-		if err != nil {
-			return nil, err
-		}
-		for _, k := range gcpkms.MasterKeysFromResourceIDString(strings.Join(gcpkmsKeys, ",")) {
-			keyGroup = append(keyGroup, k)
-		}
-		hckmsMasterKeys, err := hckms.NewMasterKeyFromKeyIDString(strings.Join(cRule.HCKms, ","))
-		if err != nil {
-			return nil, err
-		}
-		for _, k := range hckmsMasterKeys {
-			keyGroup = append(keyGroup, k)
-		}
-		azKeys, err := getKeysWithValidation(cRule.GetAzureKeyVaultKeys, "azure_keyvault")
-		if err != nil {
-			return nil, err
-		}
-		azureKeys, err := azkv.MasterKeysFromURLs(strings.Join(azKeys, ","))
-		if err != nil {
-			return nil, err
-		}
-		for _, k := range azureKeys {
-			keyGroup = append(keyGroup, k)
-		}
-		vaultKeyUris, err := getKeysWithValidation(cRule.GetVaultURIs, "vault")
-		if err != nil {
-			return nil, err
-		}
-		vaultKeys, err := hcvault.NewMasterKeysFromURIs(strings.Join(vaultKeyUris, ","))
-		if err != nil {
-			return nil, err
-		}
-		for _, k := range vaultKeys {
-			keyGroup = append(keyGroup, k)
 		}
 		groups = append(groups, keyGroup)
 	}
@@ -507,66 +435,6 @@ func configFromRule(rule *creationRule, kmsEncryptionContext map[string]*string)
 	}, nil
 }
 
-func parseDestinationRuleForFile(conf *configFile, filePath string, kmsEncryptionContext map[string]*string) (*Config, error) {
-	var rule *creationRule
-	var dRule *destinationRule
-
-	if len(conf.DestinationRules) > 0 {
-		for _, r := range conf.DestinationRules {
-			if r.PathRegex == "" {
-				dRule = &r
-				rule = &dRule.RecreationRule
-				break
-			}
-			if r.PathRegex != "" {
-				if match, _ := regexp.MatchString(r.PathRegex, filePath); match {
-					dRule = &r
-					rule = &dRule.RecreationRule
-					break
-				}
-			}
-		}
-	}
-
-	if dRule == nil {
-		return nil, fmt.Errorf("error loading config: no matching destination found in config")
-	}
-
-	var dest publish.Destination
-	destinationCount := 0
-	if dRule.S3Bucket != "" {
-		destinationCount++
-	}
-	if dRule.GCSBucket != "" {
-		destinationCount++
-	}
-	if dRule.VaultPath != "" {
-		destinationCount++
-	}
-
-	if destinationCount > 1 {
-		return nil, fmt.Errorf("error loading config: more than one destinations were found in a single destination rule, you can only use one per rule")
-	}
-	if dRule.S3Bucket != "" {
-		dest = publish.NewS3Destination(dRule.S3Bucket, dRule.S3Prefix)
-	}
-	if dRule.GCSBucket != "" {
-		dest = publish.NewGCSDestination(dRule.GCSBucket, dRule.GCSPrefix)
-	}
-	if dRule.VaultPath != "" {
-		dest = publish.NewVaultDestination(dRule.VaultAddress, dRule.VaultPath, dRule.VaultKVMountName, dRule.VaultKVVersion)
-	}
-
-	config, err := configFromRule(rule, kmsEncryptionContext)
-	if err != nil {
-		return nil, err
-	}
-	config.Destination = dest
-	config.OmitExtensions = dRule.OmitExtensions
-
-	return config, nil
-}
-
 func parseCreationRuleForFile(conf *configFile, confPath, filePath string, kmsEncryptionContext map[string]*string) (*Config, error) {
 	// If config file doesn't contain CreationRules (it's empty or only contains DestionationRules), assume it does not exist
 	if conf.CreationRules == nil {
@@ -620,16 +488,6 @@ func LoadCreationRuleForFile(confPath string, filePath string, kmsEncryptionCont
 	}
 
 	return parseCreationRuleForFile(conf, confPath, filePath, kmsEncryptionContext)
-}
-
-// LoadDestinationRuleForFile works the same as LoadCreationRuleForFile, but gets the "creation_rule" from the matching destination_rule's
-// "recreation_rule".
-func LoadDestinationRuleForFile(confPath string, filePath string, kmsEncryptionContext map[string]*string) (*Config, error) {
-	conf, err := loadConfigFile(confPath)
-	if err != nil {
-		return nil, err
-	}
-	return parseDestinationRuleForFile(conf, filePath, kmsEncryptionContext)
 }
 
 func LoadStoresConfig(confPath string) (*StoresConfig, error) {

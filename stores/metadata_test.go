@@ -1,745 +1,82 @@
 package stores
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/age"
-	"github.com/getsops/sops/v3/azkv"
-	"github.com/getsops/sops/v3/gcpkms"
-	"github.com/getsops/sops/v3/hckms"
-	"github.com/getsops/sops/v3/hcvault"
-	"github.com/getsops/sops/v3/kms"
-	"github.com/getsops/sops/v3/pgp"
+	"github.com/getsops/sops/v3/keys"
 	"github.com/stretchr/testify/assert"
 )
 
+// This age-only build carries the age key type only. Upstream's version of
+// this test exercises every key type; the cases below keep the same shape
+// (broken input, minimal, one crypt rule each, everything flat, everything in
+// key_groups) with age keys, and add the rejection of the removed types.
+
+func item(key string, value interface{}) sops.TreeItem {
+	return sops.TreeItem{Key: key, Value: value}
+}
+
+func sopsMeta(items ...sops.TreeItem) sops.TreeBranch {
+	return sops.TreeBranch{item("sops", sops.TreeBranch(items))}
+}
+
+func ageEntry(recipient, enc string) sops.TreeBranch {
+	return sops.TreeBranch{item("recipient", recipient), item("enc", enc)}
+}
+
 func TestExtractMetadata(t *testing.T) {
 	var (
-		broken1 = sops.TreeBranch{
-			sops.TreeItem{
-				Key:   "foo",
-				Value: "bar",
-			},
-		}
-		broken2 = sops.TreeBranch{
-			sops.TreeItem{
-				Key:   "sops",
-				Value: "foo",
-			},
-		}
-		empty = sops.TreeBranch{
-			sops.TreeItem{
-				Key:   "sops",
-				Value: sops.TreeBranch{},
-			},
-		}
+		lastModified = item("lastmodified", "2025-03-23T10:20:30Z")
+		modifiedAt   = time.Unix(1742725230, 0).UTC()
+		oneAge       = item("age", []interface{}{ageEntry("age recipient", "ABCD")})
+		oneAgeGroup  = []sops.KeyGroup{{&age.MasterKey{Recipient: "age recipient", EncryptedKey: "ABCD"}}}
 
-		minimal1 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "LastModified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-				},
-			},
-		}
-		minimal2 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "1234",
-								},
-							},
-						},
-					},
-				},
-			},
-		}
+		broken1 = sops.TreeBranch{item("foo", "bar")}
+		broken2 = sops.TreeBranch{item("sops", "foo")}
+		empty   = sops.TreeBranch{item("sops", sops.TreeBranch{})}
 
-		multiple = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "unencrypted_suffix",
-						Value: "foo",
-					},
-					sops.TreeItem{
-						Key:   "encrypted_suffix",
-						Value: "bar",
-					},
-					sops.TreeItem{
-						Key:   "unencrypted_regex",
-						Value: "baz",
-					},
-					sops.TreeItem{
-						Key:   "encrypted_regex",
-						Value: "bam",
-					},
-					sops.TreeItem{
-						Key:   "unencrypted_comment_regex",
-						Value: "foobar",
-					},
-					sops.TreeItem{
-						Key:   "encrypted_comment_regex",
-						Value: "bazbam",
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "1234",
-								},
-							},
-						},
-					},
-				},
-			},
-		}
+		minimal1 = sopsMeta(item("LastModified", "2025-03-23T10:20:30Z"))
+		minimal2 = sopsMeta(lastModified, oneAge)
 
-		single1 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "unencrypted_suffix",
-						Value: "foo",
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "1234",
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-		single2 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "encrypted_suffix",
-						Value: "bar",
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "1234",
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-		single3 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "unencrypted_regex",
-						Value: "baz",
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "1234",
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-		single4 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "encrypted_regex",
-						Value: "bam",
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "1234",
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-		single5 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "unencrypted_comment_regex",
-						Value: "foobar",
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "1234",
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-		single6 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "encrypted_comment_regex",
-						Value: "bazbam",
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "1234",
-								},
-							},
-						},
-					},
-				},
-			},
-		}
+		multiple = sopsMeta(lastModified, oneAge,
+			item("unencrypted_suffix", "foo"),
+			item("encrypted_suffix", "bar"),
+		)
 
 		completeKeyGroup = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "kms",
-				Value: []interface{}{
-					sops.TreeBranch{
-						sops.TreeItem{
-							Key:   "created_at",
-							Value: "2025-03-23T10:20:29Z",
-						},
-						sops.TreeItem{
-							Key:   "enc",
-							Value: "ABCD AWS KMS (inner)",
-						},
-						sops.TreeItem{
-							Key:   "arn",
-							Value: "AWS KMS ARN (inner)",
-						},
-						sops.TreeItem{
-							Key:   "role",
-							Value: "AWS KMS role (inner)",
-						},
-						sops.TreeItem{
-							Key: "context",
-							Value: sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "foo",
-									Value: "bar",
-								},
-							},
-						},
-						sops.TreeItem{
-							Key:   "aws_profile",
-							Value: "AWS KMS profile (inner)",
-						},
-					},
-				},
-			},
-			sops.TreeItem{
-				Key: "gcp_kms",
-				Value: []interface{}{
-					sops.TreeBranch{
-						sops.TreeItem{
-							Key:   "created_at",
-							Value: "2025-03-23T10:20:29Z",
-						},
-						sops.TreeItem{
-							Key:   "enc",
-							Value: "ABCD GCP KMS (inner)",
-						},
-						sops.TreeItem{
-							Key:   "resource_id",
-							Value: "GCP KMS resource ID (inner)",
-						},
-					},
-				},
-			},
-			sops.TreeItem{
-				Key: "hckms",
-				Value: []interface{}{
-					sops.TreeBranch{
-						sops.TreeItem{
-							Key:   "created_at",
-							Value: "2025-03-23T10:20:29Z",
-						},
-						sops.TreeItem{
-							Key:   "enc",
-							Value: "ABCD HC KMS (inner)",
-						},
-						sops.TreeItem{
-							Key:   "key_id",
-							Value: "HC KMS (inner):key ID (inner)",
-						},
-					},
-				},
-			},
-			sops.TreeItem{
-				Key: "azure_kv",
-				Value: []interface{}{
-					sops.TreeBranch{
-						sops.TreeItem{
-							Key:   "created_at",
-							Value: "2025-03-23T10:20:29Z",
-						},
-						sops.TreeItem{
-							Key:   "enc",
-							Value: "ABCD AZKV (inner)",
-						},
-						sops.TreeItem{
-							Key:   "vault_url",
-							Value: "AZKV vault URL (inner)",
-						},
-						sops.TreeItem{
-							Key:   "name",
-							Value: "AZKV name (inner)",
-						},
-						sops.TreeItem{
-							Key:   "version",
-							Value: "AZKV version (inner)",
-						},
-					},
-				},
-			},
-			sops.TreeItem{
-				Key: "hc_vault",
-				Value: []interface{}{
-					sops.TreeBranch{
-						sops.TreeItem{
-							Key:   "created_at",
-							Value: "2025-03-23T10:20:29Z",
-						},
-						sops.TreeItem{
-							Key:   "enc",
-							Value: "ABCD HC Vault (inner)",
-						},
-						sops.TreeItem{
-							Key:   "vault_address",
-							Value: "HC Vault address (inner)",
-						},
-						sops.TreeItem{
-							Key:   "engine_path",
-							Value: "HC Vault engine path (inner)",
-						},
-						sops.TreeItem{
-							Key:   "key_name",
-							Value: "HC Vault key name (inner)",
-						},
-					},
-				},
-			},
-			sops.TreeItem{
-				Key: "age",
-				Value: []interface{}{
-					sops.TreeBranch{
-						sops.TreeItem{
-							Key:   "recipient",
-							Value: "age recipient (inner)",
-						},
-						sops.TreeItem{
-							Key:   "enc",
-							Value: "ABCD age (inner)",
-						},
-					},
-				},
-			},
-			sops.TreeItem{
-				Key: "pgp",
-				Value: []interface{}{
-					sops.TreeBranch{
-						sops.TreeItem{
-							Key:   "created_at",
-							Value: "2025-03-23T10:20:29Z",
-						},
-						sops.TreeItem{
-							Key:   "enc",
-							Value: "ABCD PGP (inner)",
-						},
-						sops.TreeItem{
-							Key:   "fp",
-							Value: "PGP fingerprint (inner)",
-						},
-					},
-				},
-			},
+			item("age", []interface{}{
+				ageEntry("age recipient (inner)", "ABCD age (inner)"),
+				ageEntry("age recipient (second)", "ABCD age (second)"),
+			}),
 		}
 
-		everything1 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "shamir_threshold",
-						Value: 2,
-					},
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "mac",
-						Value: "asdf",
-					},
-					sops.TreeItem{
-						Key:   "encrypted_comment_regex",
-						Value: "bazbam",
-					},
-					sops.TreeItem{
-						Key:   "mac_only_encrypted",
-						Value: true,
-					},
-					sops.TreeItem{
-						Key:   "version",
-						Value: "barbaz",
-					},
-					sops.TreeItem{
-						Key: "kms",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD AWS KMS",
-								},
-								sops.TreeItem{
-									Key:   "arn",
-									Value: "AWS KMS ARN",
-								},
-								sops.TreeItem{
-									Key:   "role",
-									Value: "AWS KMS role",
-								},
-								sops.TreeItem{
-									Key: "context",
-									Value: sops.TreeBranch{
-										sops.TreeItem{
-											Key:   "foo",
-											Value: "bar",
-										},
-									},
-								},
-								sops.TreeItem{
-									Key:   "aws_profile",
-									Value: "AWS KMS profile",
-								},
-							},
-						},
-					},
-					sops.TreeItem{
-						Key: "gcp_kms",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD GCP KMS",
-								},
-								sops.TreeItem{
-									Key:   "resource_id",
-									Value: "GCP KMS resource ID",
-								},
-							},
-						},
-					},
-					sops.TreeItem{
-						Key: "hckms",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD HC KMS",
-								},
-								sops.TreeItem{
-									Key:   "key_id",
-									Value: "HC KMS:key ID",
-								},
-							},
-						},
-					},
-					sops.TreeItem{
-						Key: "azure_kv",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD AZKV",
-								},
-								sops.TreeItem{
-									Key:   "vault_url",
-									Value: "AZKV vault URL",
-								},
-								sops.TreeItem{
-									Key:   "name",
-									Value: "AZKV name",
-								},
-								sops.TreeItem{
-									Key:   "version",
-									Value: "AZKV version",
-								},
-							},
-						},
-					},
-					sops.TreeItem{
-						Key: "hc_vault",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD HC Vault",
-								},
-								sops.TreeItem{
-									Key:   "vault_address",
-									Value: "HC Vault address",
-								},
-								sops.TreeItem{
-									Key:   "engine_path",
-									Value: "HC Vault engine path",
-								},
-								sops.TreeItem{
-									Key:   "key_name",
-									Value: "HC Vault key name",
-								},
-							},
-						},
-					},
-					sops.TreeItem{
-						Key: "age",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "recipient",
-									Value: "age recipient",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD age",
-								},
-							},
-						},
-					},
-					sops.TreeItem{
-						Key: "pgp",
-						Value: []interface{}{
-							sops.TreeBranch{
-								sops.TreeItem{
-									Key:   "created_at",
-									Value: "2025-03-23T10:20:29Z",
-								},
-								sops.TreeItem{
-									Key:   "enc",
-									Value: "ABCD PGP",
-								},
-								sops.TreeItem{
-									Key:   "fp",
-									Value: "PGP fingerprint",
-								},
-							},
-						},
-					},
-					// This will be ignored:
-					sops.TreeItem{
-						Key: "key_groups",
-						Value: []interface{}{
-							completeKeyGroup,
-						},
-					},
-				},
-			},
-		}
-		everything2 = sops.TreeBranch{
-			sops.TreeItem{
-				Key: "sops",
-				Value: sops.TreeBranch{
-					sops.TreeItem{
-						Key:   "shamir_threshold",
-						Value: 2,
-					},
-					sops.TreeItem{
-						Key:   "lastmodified",
-						Value: "2025-03-23T10:20:30Z",
-					},
-					sops.TreeItem{
-						Key:   "mac",
-						Value: "asdf",
-					},
-					sops.TreeItem{
-						Key:   "encrypted_comment_regex",
-						Value: "bazbam",
-					},
-					sops.TreeItem{
-						Key:   "mac_only_encrypted",
-						Value: true,
-					},
-					sops.TreeItem{
-						Key:   "version",
-						Value: "barbaz",
-					},
-					sops.TreeItem{
-						Key: "key_groups",
-						Value: []interface{}{
-							completeKeyGroup,
-						},
-					},
-				},
-			},
-		}
+		everything1 = sopsMeta(
+			item("shamir_threshold", 2),
+			lastModified,
+			item("mac", "asdf"),
+			item("encrypted_comment_regex", "bazbam"),
+			item("mac_only_encrypted", true),
+			item("version", "barbaz"),
+			item("age", []interface{}{
+				ageEntry("age recipient", "ABCD age"),
+			}),
+		)
+		everything2 = sopsMeta(
+			item("shamir_threshold", 2),
+			lastModified,
+			item("mac", "asdf"),
+			item("encrypted_comment_regex", "bazbam"),
+			item("mac_only_encrypted", true),
+			item("version", "barbaz"),
+			item("key_groups", []interface{}{
+				completeKeyGroup,
+				sops.TreeBranch{item("age", []interface{}{ageEntry("age recipient (third)", "ABCD age (third)")})},
+			}),
+		)
 	)
 
 	branches, metadata, err := ExtractMetadata([]sops.TreeBranch{broken1}, MetadataOpts{Flatten: MetadataFlattenNone})
@@ -769,17 +106,9 @@ func TestExtractMetadata(t *testing.T) {
 	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{minimal2}, MetadataOpts{Flatten: MetadataFlattenNone})
 	assert.Nil(t, err)
 	assert.Equal(t, sops.Metadata{
-		LastModified:      time.Unix(1742725230, 0).UTC(),
+		LastModified:      modifiedAt,
 		UnencryptedSuffix: "_unencrypted",
-		KeyGroups: []sops.KeyGroup{
-			{
-				&pgp.MasterKey{
-					Fingerprint:  "1234",
-					EncryptedKey: "ABCD",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-			},
-		},
+		KeyGroups:         oneAgeGroup,
 	}, metadata)
 
 	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{multiple}, MetadataOpts{Flatten: MetadataFlattenNone})
@@ -788,155 +117,37 @@ func TestExtractMetadata(t *testing.T) {
 	assert.Nil(t, branches)
 	assert.Equal(t, sops.Metadata{}, metadata)
 
-	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{single1}, MetadataOpts{Flatten: MetadataFlattenNone})
-	assert.Nil(t, err)
-	assert.Equal(t, sops.Metadata{
-		LastModified:      time.Unix(1742725230, 0).UTC(),
-		UnencryptedSuffix: "foo",
-		KeyGroups: []sops.KeyGroup{
-			{
-				&pgp.MasterKey{
-					Fingerprint:  "1234",
-					EncryptedKey: "ABCD",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-			},
-		},
-	}, metadata)
-
-	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{single2}, MetadataOpts{Flatten: MetadataFlattenNone})
-	assert.Nil(t, err)
-	assert.Equal(t, sops.Metadata{
-		LastModified:    time.Unix(1742725230, 0).UTC(),
-		EncryptedSuffix: "bar",
-		KeyGroups: []sops.KeyGroup{
-			{
-				&pgp.MasterKey{
-					Fingerprint:  "1234",
-					EncryptedKey: "ABCD",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-			},
-		},
-	}, metadata)
-
-	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{single3}, MetadataOpts{Flatten: MetadataFlattenNone})
-	assert.Nil(t, err)
-	assert.Equal(t, sops.Metadata{
-		LastModified:     time.Unix(1742725230, 0).UTC(),
-		UnencryptedRegex: "baz",
-		KeyGroups: []sops.KeyGroup{
-			{
-				&pgp.MasterKey{
-					Fingerprint:  "1234",
-					EncryptedKey: "ABCD",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-			},
-		},
-	}, metadata)
-
-	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{single4}, MetadataOpts{Flatten: MetadataFlattenNone})
-	assert.Nil(t, err)
-	assert.Equal(t, sops.Metadata{
-		LastModified:   time.Unix(1742725230, 0).UTC(),
-		EncryptedRegex: "bam",
-		KeyGroups: []sops.KeyGroup{
-			{
-				&pgp.MasterKey{
-					Fingerprint:  "1234",
-					EncryptedKey: "ABCD",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-			},
-		},
-	}, metadata)
-
-	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{single5}, MetadataOpts{Flatten: MetadataFlattenNone})
-	assert.Nil(t, err)
-	assert.Equal(t, sops.Metadata{
-		LastModified:            time.Unix(1742725230, 0).UTC(),
-		UnencryptedCommentRegex: "foobar",
-		KeyGroups: []sops.KeyGroup{
-			{
-				&pgp.MasterKey{
-					Fingerprint:  "1234",
-					EncryptedKey: "ABCD",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-			},
-		},
-	}, metadata)
-
-	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{single6}, MetadataOpts{Flatten: MetadataFlattenNone})
-	assert.Nil(t, err)
-	assert.Equal(t, sops.Metadata{
-		LastModified:          time.Unix(1742725230, 0).UTC(),
-		EncryptedCommentRegex: "bazbam",
-		KeyGroups: []sops.KeyGroup{
-			{
-				&pgp.MasterKey{
-					Fingerprint:  "1234",
-					EncryptedKey: "ABCD",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-			},
-		},
-	}, metadata)
+	// One crypt rule at a time.
+	for _, tc := range []struct {
+		key      string
+		expected sops.Metadata
+	}{
+		{"unencrypted_suffix", sops.Metadata{UnencryptedSuffix: "foo"}},
+		{"encrypted_suffix", sops.Metadata{EncryptedSuffix: "foo"}},
+		{"unencrypted_regex", sops.Metadata{UnencryptedRegex: "foo"}},
+		{"encrypted_regex", sops.Metadata{EncryptedRegex: "foo"}},
+		{"unencrypted_comment_regex", sops.Metadata{UnencryptedCommentRegex: "foo"}},
+		{"encrypted_comment_regex", sops.Metadata{EncryptedCommentRegex: "foo"}},
+	} {
+		single := sopsMeta(lastModified, oneAge, item(tc.key, "foo"))
+		_, metadata, err := ExtractMetadata([]sops.TreeBranch{single}, MetadataOpts{Flatten: MetadataFlattenNone})
+		assert.Nil(t, err, tc.key)
+		tc.expected.LastModified = modifiedAt
+		tc.expected.KeyGroups = oneAgeGroup
+		assert.Equal(t, tc.expected, metadata, tc.key)
+	}
 
 	branches, metadata, err = ExtractMetadata([]sops.TreeBranch{everything1}, MetadataOpts{Flatten: MetadataFlattenNone})
 	assert.Nil(t, err)
-	bar := "bar"
 	assert.Equal(t, sops.Metadata{
 		ShamirThreshold:           2,
-		LastModified:              time.Unix(1742725230, 0).UTC(),
+		LastModified:              modifiedAt,
 		MessageAuthenticationCode: "asdf",
 		EncryptedCommentRegex:     "bazbam",
 		MACOnlyEncrypted:          true,
 		Version:                   "barbaz",
 		KeyGroups: []sops.KeyGroup{
 			{
-				&kms.MasterKey{
-					Arn:          "AWS KMS ARN",
-					Role:         "AWS KMS role",
-					EncryptedKey: "ABCD AWS KMS",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-					EncryptionContext: map[string]*string{
-						"foo": &bar,
-					},
-					AwsProfile: "AWS KMS profile",
-				},
-				&gcpkms.MasterKey{
-					ResourceID:   "GCP KMS resource ID",
-					EncryptedKey: "ABCD GCP KMS",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-				&hckms.MasterKey{
-					KeyID:        "HC KMS:key ID",
-					Region:       "HC KMS",
-					KeyUUID:      "key ID",
-					EncryptedKey: "ABCD HC KMS",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-				&azkv.MasterKey{
-					VaultURL:     "AZKV vault URL",
-					Name:         "AZKV name",
-					Version:      "AZKV version",
-					EncryptedKey: "ABCD AZKV",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-				&hcvault.MasterKey{
-					VaultAddress: "HC Vault address",
-					EnginePath:   "HC Vault engine path",
-					KeyName:      "HC Vault key name",
-					EncryptedKey: "ABCD HC Vault",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-				&pgp.MasterKey{
-					Fingerprint:  "PGP fingerprint",
-					EncryptedKey: "ABCD PGP",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
 				&age.MasterKey{
 					Recipient:    "age recipient",
 					EncryptedKey: "ABCD age",
@@ -949,66 +160,87 @@ func TestExtractMetadata(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, sops.Metadata{
 		ShamirThreshold:           2,
-		LastModified:              time.Unix(1742725230, 0).UTC(),
+		LastModified:              modifiedAt,
 		MessageAuthenticationCode: "asdf",
 		EncryptedCommentRegex:     "bazbam",
 		MACOnlyEncrypted:          true,
 		Version:                   "barbaz",
 		KeyGroups: []sops.KeyGroup{
 			{
-				&kms.MasterKey{
-					Arn:          "AWS KMS ARN (inner)",
-					Role:         "AWS KMS role (inner)",
-					EncryptedKey: "ABCD AWS KMS (inner)",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-					EncryptionContext: map[string]*string{
-						"foo": &bar,
-					},
-					AwsProfile: "AWS KMS profile (inner)",
-				},
-				&gcpkms.MasterKey{
-					ResourceID:   "GCP KMS resource ID (inner)",
-					EncryptedKey: "ABCD GCP KMS (inner)",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-				&hckms.MasterKey{
-					KeyID:        "HC KMS (inner):key ID (inner)",
-					Region:       "HC KMS (inner)",
-					KeyUUID:      "key ID (inner)",
-					EncryptedKey: "ABCD HC KMS (inner)",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-				&azkv.MasterKey{
-					VaultURL:     "AZKV vault URL (inner)",
-					Name:         "AZKV name (inner)",
-					Version:      "AZKV version (inner)",
-					EncryptedKey: "ABCD AZKV (inner)",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-				&hcvault.MasterKey{
-					VaultAddress: "HC Vault address (inner)",
-					EnginePath:   "HC Vault engine path (inner)",
-					KeyName:      "HC Vault key name (inner)",
-					EncryptedKey: "ABCD HC Vault (inner)",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
-				&pgp.MasterKey{
-					Fingerprint:  "PGP fingerprint (inner)",
-					EncryptedKey: "ABCD PGP (inner)",
-					CreationDate: time.Unix(1742725229, 0).UTC(),
-				},
 				&age.MasterKey{
 					Recipient:    "age recipient (inner)",
 					EncryptedKey: "ABCD age (inner)",
+				},
+				&age.MasterKey{
+					Recipient:    "age recipient (second)",
+					EncryptedKey: "ABCD age (second)",
+				},
+			},
+			{
+				&age.MasterKey{
+					Recipient:    "age recipient (third)",
+					EncryptedKey: "ABCD age (third)",
 				},
 			},
 		},
 	}, metadata)
 }
 
+// TestExtractMetadataRejectsUnsupportedKeyTypes covers the file-format
+// fields of the key types this build does not carry. A file that names one
+// of them fails with keys.UnsupportedKeyTypeError, never with a nil
+// dereference and never by reading fewer recipients than it declares.
+func TestExtractMetadataRejectsUnsupportedKeyTypes(t *testing.T) {
+	lastModified := item("lastmodified", "2025-03-23T10:20:30Z")
+	ageKey := item("age", []interface{}{ageEntry("age recipient", "ABCD")})
+	entry := func(fields ...sops.TreeItem) []interface{} {
+		return []interface{}{sops.TreeBranch(fields)}
+	}
+	unsupported := map[string][]interface{}{
+		"kms":      entry(item("arn", "AWS KMS ARN"), item("enc", "ABCD"), item("created_at", "2025-03-23T10:20:29Z")),
+		"gcp_kms":  entry(item("resource_id", "GCP KMS resource ID"), item("enc", "ABCD"), item("created_at", "2025-03-23T10:20:29Z")),
+		"hckms":    entry(item("key_id", "HC KMS:key ID"), item("enc", "ABCD"), item("created_at", "2025-03-23T10:20:29Z")),
+		"azure_kv": entry(item("vault_url", "AZKV vault URL"), item("name", "AZKV name"), item("version", "AZKV version"), item("enc", "ABCD"), item("created_at", "2025-03-23T10:20:29Z")),
+		"hc_vault": entry(item("vault_address", "HC Vault address"), item("engine_path", "HC Vault engine path"), item("key_name", "HC Vault key name"), item("enc", "ABCD"), item("created_at", "2025-03-23T10:20:29Z")),
+		"pgp":      entry(item("fp", "PGP fingerprint"), item("enc", "ABCD"), item("created_at", "2025-03-23T10:20:29Z")),
+	}
+
+	for keyType, value := range unsupported {
+		t.Run("flat/"+keyType, func(t *testing.T) {
+			flat := sopsMeta(lastModified, ageKey, item(keyType, value))
+			branches, metadata, err := ExtractMetadata([]sops.TreeBranch{flat}, MetadataOpts{Flatten: MetadataFlattenNone})
+			var unsupportedErr *keys.UnsupportedKeyTypeError
+			if assert.True(t, errors.As(err, &unsupportedErr), "got %v", err) {
+				assert.Equal(t, keyType, unsupportedErr.KeyType)
+				assert.Equal(t, "unsupported key type "+keyType+" (age-only build)", err.Error())
+			}
+			assert.Nil(t, branches)
+			assert.Equal(t, sops.Metadata{}, metadata)
+		})
+
+		t.Run("key_groups/"+keyType, func(t *testing.T) {
+			grouped := sopsMeta(lastModified, item("key_groups", []interface{}{
+				sops.TreeBranch{ageKey},
+				sops.TreeBranch{ageKey, item(keyType, value)},
+			}))
+			branches, metadata, err := ExtractMetadata([]sops.TreeBranch{grouped}, MetadataOpts{Flatten: MetadataFlattenNone})
+			var unsupportedErr *keys.UnsupportedKeyTypeError
+			if assert.True(t, errors.As(err, &unsupportedErr), "got %v", err) {
+				assert.Equal(t, keyType, unsupportedErr.KeyType)
+			}
+			assert.Nil(t, branches)
+			assert.Equal(t, sops.Metadata{}, metadata)
+		})
+	}
+
+	// A removed key type alone (no age key) is rejected the same way, not
+	// reported as "No keys found in file".
+	only := sopsMeta(lastModified, item("pgp", unsupported["pgp"]))
+	_, _, err := ExtractMetadata([]sops.TreeBranch{only}, MetadataOpts{Flatten: MetadataFlattenNone})
+	assert.EqualError(t, err, "unsupported key type pgp (age-only build)")
+}
+
 func TestSerializeMetadata(t *testing.T) {
-	// KMS EncryptionContext is map[string]*string; values must serialize as strings, not pointer addresses.
-	tenant := "example-tenant"
 	tree := sops.Tree{
 		Branches: sops.TreeBranches{sops.TreeBranch{}},
 		Metadata: sops.Metadata{
@@ -1016,12 +248,9 @@ func TestSerializeMetadata(t *testing.T) {
 			Version:      "3.0.0",
 			KeyGroups: []sops.KeyGroup{
 				{
-					&kms.MasterKey{
-						Arn:          "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000",
-						CreationDate: time.Unix(0, 0).UTC(),
-						EncryptionContext: map[string]*string{
-							"tenant": &tenant,
-						},
+					&age.MasterKey{
+						Recipient:    "age recipient",
+						EncryptedKey: "ABCD",
 					},
 				},
 			},
@@ -1029,13 +258,23 @@ func TestSerializeMetadata(t *testing.T) {
 	}
 	branches, err := SerializeMetadata(tree, MetadataOpts{Flatten: MetadataFlattenFull})
 	assert.Nil(t, err)
-	// Find the flattened context key and assert its value is the string "example-tenant", not a pointer address.
-	var contextValue interface{}
+	flattened := map[string]interface{}{}
 	for _, item := range branches[0] {
-		if item.Key == "sops_kms__list_0__map_context__map_tenant" {
-			contextValue = item.Value
-			break
+		flattened[item.Key.(string)] = item.Value
+	}
+	assert.Equal(t, "age recipient", flattened["sops_age__list_0__map_recipient"])
+	assert.Equal(t, "ABCD", flattened["sops_age__list_0__map_enc"])
+	// The fields of the removed key types are never written.
+	for key := range flattened {
+		for _, removed := range []string{"sops_kms", "sops_gcp_kms", "sops_hckms", "sops_azure_kv", "sops_hc_vault", "sops_pgp"} {
+			assert.NotContains(t, key, removed)
 		}
 	}
-	assert.Equal(t, "example-tenant", contextValue, "KMS encryption context value must be a string, not a pointer")
+
+	// And the flattened form reads back to the same metadata.
+	_, metadata, err := ExtractMetadata(branches, MetadataOpts{Flatten: MetadataFlattenFull})
+	assert.Nil(t, err)
+	expected := tree.Metadata
+	expected.UnencryptedSuffix = sops.DefaultUnencryptedSuffix
+	assert.Equal(t, expected, metadata)
 }

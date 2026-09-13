@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -8,6 +9,21 @@ import (
 
 	"github.com/getsops/sops/v3/keys"
 	"github.com/stretchr/testify/assert"
+)
+
+// This age-only build reads age recipients only. Upstream's version of this
+// test uses KMS, PGP, GCP KMS, Azure Key Vault and Vault fixtures; the cases
+// below keep the same rule-matching shapes with age recipients and add the
+// rejection of the removed key types and the removed destination rules.
+
+const (
+	r1 = "age160f88ssyn0gep9mm4nrmcsw6wu2ll8mjdr3k886lh02d9zlfacaqlquhvy"
+	r2 = "age14flnm6lv6hksqa85002sd4x2th6uvgyaurtj7h044a9qypeedp8sygdzxu"
+	r3 = "age1j3pu4z4nh9jdw7yrtt65zn0za8akpcpkt4gyslnx4f5wa9vmccwqy9e50f"
+	r4 = "age1pduj9v5x53s4sqhw5jpnvlfaknk2ycqjdrc2yxy9rjct7w2zt4aqj78nrv"
+	r5 = "age1tu87phclt5qeex37xh59n2345mxwuqgh497f8t8wl5s8stxlusxsv7mpl8"
+	r6 = "age179r4wqse47jqlnr06ppenz4zezxzpac2sh5gd6zhpz0kaxpma5ysn7ur4f"
+	r7 = "age1hpfdnr3fvpqrxma2dj496jk5uzw5djegvfr5jt59dr3868tgmplqq3wqd5"
 )
 
 type mockFS struct {
@@ -47,101 +63,38 @@ func TestFindConfigFileCurrentDir(t *testing.T) {
 var sampleConfig = []byte(`
 creation_rules:
   - path_regex: foobar*
-    kms: "1"
-    pgp: "2"
-    gcp_kms: "3"
-    hckms:
-      - "tr-west-1:test-key-1"
-    hc_vault_transit_uri: http://4:8200/v1/4/keys/4
+    age: ` + r1 + `
   - path_regex: ""
-    kms: foo
-    pgp: bar
-    gcp_kms: baz
-    hckms:
-      - "tr-west-1:test-key-2"
-    hc_vault_transit_uri: http://127.0.1.1/v1/baz/keys/baz
+    age: ` + r2 + `
 `)
 
 var sampleConfigWithPath = []byte(`
 creation_rules:
   - path_regex: foo/bar*
-    kms: "1"
-    pgp: "2"
-    gcp_kms: "3"
-    hc_vault_uris: http://4:8200/v1/4/keys/4
+    age: ` + r1 + `
   - path_regex: somefilename.yml
-    kms: bilbo
-    pgp: baggins
-    gcp_kms: precious
-    hc_vault_uris: https://pluto/v1/pluto/keys/pluto
+    age: ` + r3 + `
   - path_regex: ""
-    kms: foo
-    pgp: bar
-    gcp_kms: baz
-    hc_vault_uris: https://foz:443/v1/foz/keys/foz
+    age: ` + r2 + `
 `)
 
 var sampleConfigWithAmbiguousPath = []byte(`
 creation_rules:
   - path_regex: foo/*
-    kms: "1"
-    pgp: "2"
-    gcp_kms: "3"
-    hc_vault_uris: http://4:8200/v1/4/keys/4
+    age: ` + r1 + `
 `)
 
 var sampleConfigWithGroups = []byte(`
 creation_rules:
   - path_regex: foobar*
-    kms: "1"
-    pgp: "2"
+    age: ` + r1 + `
   - path_regex: ""
     key_groups:
-    - kms:
-      - arn: foo
-        aws_profile: bar
-      - arn: foo
-        context:
-          baz: bam
-      - arn: foo
-        aws_profile: bar
-        context:
-          baz: bam
-      - arn: foo
-        role: '123'
-      - arn: foo
-        aws_profile: bar
-        context:
-          baz: bam
-        role: '123'
-      pgp:
-      - bar
-      gcp_kms:
-      - resource_id: foo
-      hckms:
-      - key_id: tr-west-1:test-key-1
-      azure_keyvault:
-      - vaultUrl: https://foo.vault.azure.net
-        key: foo-key
-        version: fooversion
-      hc_vault:
-      - 'https://foo.vault:8200/v1/foo/keys/foo-key'
-    - kms:
-      - arn: baz
-        aws_profile: foo
-      pgp:
-      - qux
-      gcp_kms:
-      - resource_id: bar
-      - resource_id: baz
-      hckms:
-      - key_id: tr-west-1:test-key-2
-      azure_keyvault:
-      - vaultUrl: https://bar.vault.azure.net
-        key: bar-key
-        version: barversion
-      hc_vault:
-      - 'https://baz.vault:8200/v1/baz/keys/baz-key'
+    - age:
+      - ` + r2 + `
+      - ` + r3 + `
+    - age:
+      - ` + r4 + `
 `)
 
 var sampleConfigWithMergeType = []byte(`
@@ -149,199 +102,84 @@ creation_rules:
   - path_regex: ""
     key_groups:
     # key00
-    - hc_vault:
-      - 'https://foo.vault:8200/v1/foo/keys/foo-key'
+    - age:
+      - ` + r1 + `
     - merge:
       - merge:
-        - pgp:
+        - age:
           # key01
-          - foo
-          kms:
+          - ` + r2 + `
           # key02
-          - arn: foo
-            aws_profile: foo
+          - ` + r3 + `
+        - age:
           # key03
-          - arn: foo
-            aws_profile: bar
-            context:
-              baz: bam
-            role: '123'
-          gcp_kms:
-          # key04
-          - resource_id: foo
-          azure_keyvault:
-          # key05
-          - vaultUrl: https://foo.vault.azure.net
-            key: foo-key
-            version: fooversion
-          hc_vault:
-          # key06
-          - 'https://bar.vault:8200/v1/bar/keys/bar-key'
-        - pgp:
-          # key07
-          - bar
-          kms:
-          # key08
-          - arn: bar
-            aws_profile: bar
-          gcp_kms:
-          # key09
-          - resource_id: bar
-          # key10
-          - resource_id: baz
-          azure_keyvault:
-          # key11
-          - vaultUrl: https://bar.vault.azure.net
-            key: bar-key
-            version: barversion
-          hc_vault:
-          # key12
-          - 'https://baz.vault:8200/v1/baz/keys/baz-key'
-        pgp:
-        # key13
-        - baz
-        kms:
-        # key14
-        - arn: baz
-          aws_profile: baz
-        gcp_kms:
-        # duplicate of key09
-        - resource_id: bar
-        azure_keyvault:
-        # duplicate of key05
-        - vaultUrl: https://foo.vault.azure.net
-          key: foo-key
-          version: fooversion
-        hc_vault:
-        # key15 (duplicate of key00, but that's in a different key_group)
-        - 'https://foo.vault:8200/v1/foo/keys/foo-key'
-      - pgp:
-        # key16
-        - qux
-        kms:
-        # key17
-        - arn: qux
-          aws_profile: qux
-        # key18
-        - arn: baz
-          aws_profile: bar
-        # key19
-        - arn: baz
-          role: '123'
-        gcp_kms:
-        # key20
-        - resource_id: qux
-        # key21
-        - resource_id: fnord
-        azure_keyvault:
-        # key22
-        - vaultUrl: https://baz.vault.azure.net
-          key: baz-key
-          version: bazversion
-        hc_vault:
-        # key23
-        - 'https://qux.vault:8200/v1/qux/keys/qux-key'
-      pgp:
-      # duplicate of key07
-      - bar
-      kms:
-      # duplicate of key08
-      - arn: bar
-        aws_profile: bar
-      # key24
-      - arn: fnord
-        aws_profile: fnord
-      # duplicate of key03
-      - arn: foo
-        aws_profile: bar
-        context:
-          baz: bam
-        role: '123'
-      gcp_kms:
-      # duplicate of key09
-      - resource_id: bar
-      # duplicate of key21
-      - resource_id: fnord
-      azure_keyvault:
-      # duplicate of key11
-      - vaultUrl: https://bar.vault.azure.net
-        key: bar-key
-        version: barversion
-      hc_vault:
-      # duplicate of key12
-      - 'https://baz.vault:8200/v1/baz/keys/baz-key'
-      # key25
-      - 'https://fnord.vault:8200/v1/fnord/keys/fnord-key'
+          - ` + r4 + `
+        age:
+        # key04
+        - ` + r5 + `
+        # duplicate of key01
+        - ` + r2 + `
+      - age:
+        # key05
+        - ` + r7 + `
+      age:
+      # key06
+      - ` + r6 + `
+      # duplicate of key04
+      - ` + r5 + `
 `)
 
 var sampleConfigWithSuffixParameters = []byte(`
 creation_rules:
   - path_regex: foobar*
-    kms: "1"
-    pgp: "2"
+    age: ` + r1 + `
     unencrypted_suffix: _unencrypted
   - path_regex: bar?foo$
     encrypted_suffix: _enc
     key_groups:
-      - kms:
-          - arn: baz
-        pgp:
-          - qux
-        gcp_kms:
-          - resource_id: bar
-          - resource_id: baz
-        azure_keyvault:
-        - vaultUrl: https://foo.vault.azure.net
-          key: foo-key
-          version: fooversion
+      - age:
+        - ` + r2 + `
     `)
 
 var sampleConfigWithEncryptedRegexParameters = []byte(`
 creation_rules:
   - path_regex: barbar*
-    kms: "1"
-    pgp: "2"
+    age: ` + r1 + `
     encrypted_regex: "^enc:"
     `)
 
 var sampleConfigWithUnencryptedRegexParameters = []byte(`
 creation_rules:
   - path_regex: barbar*
-    kms: "1"
-    pgp: "2"
+    age: ` + r1 + `
     unencrypted_regex: "^dec:"
     `)
 
 var sampleConfigWithMACOnlyEncrypted = []byte(`
 creation_rules:
   - path_regex: barbar*
-    kms: "1"
-    pgp: "2"
+    age: ` + r1 + `
     mac_only_encrypted: true
     `)
 
 var sampleConfigWithEncryptedCommentRegexParameters = []byte(`
 creation_rules:
   - path_regex: barbar*
-    kms: "1"
-    pgp: "2"
+    age: ` + r1 + `
     encrypted_comment_regex: "sops:enc"
     `)
 
 var sampleConfigWithUnencryptedCommentRegexParameters = []byte(`
 creation_rules:
   - path_regex: barbar*
-    kms: "1"
-    pgp: "2"
+    age: ` + r1 + `
     unencrypted_comment_regex: "sops:dec"
     `)
 
 var sampleConfigWithInvalidParameters = []byte(`
 creation_rules:
   - path_regex: foobar*
-    kms: "1"
-    pgp: "2"
-    hc_vault_uris: "https://vault.com/v1/bug/keys/pr"
+    age: ` + r1 + `
     unencrypted_suffix: _unencrypted
     encrypted_suffix: _enc
     `)
@@ -349,7 +187,7 @@ creation_rules:
 var sampleConfigWithNoMatchingRules = []byte(`
 creation_rules:
   - path_regex: notexisting
-    pgp: bar
+    age: ` + r1 + `
 `)
 
 var sampleEmptyConfig = []byte(``)
@@ -358,6 +196,9 @@ var sampleConfigWithEmptyCreationRules = []byte(`
 creation_rules:
 `)
 
+// destination_rules belong to upstream's publish command, which this build
+// does not carry. They are not parsed; a config that has only them behaves
+// like an empty config.
 var sampleConfigWithOnlyDestinationRules = []byte(`
 destination_rules:
   - path_regex: ""
@@ -367,59 +208,22 @@ destination_rules:
       pgp: newpgp
 `)
 
-var sampleConfigWithDestinationRule = []byte(`
-creation_rules:
-  - path_regex: foobar*
-    kms: "1"
-    pgp: "2"
-    gcp_kms: "3"
-  - path_regex: ""
-    kms: foo
-    pgp: bar
-    gcp_kms: baz
-destination_rules:
-  - path_regex: ""
-    s3_bucket: "foobar"
-    s3_prefix: "test/"
-    recreation_rule:
-      pgp: newpgp
-`)
-
-var sampleConfigWithVaultDestinationRules = []byte(`
-creation_rules:
-  - path_regex: foobar*
-    kms: "1"
-    pgp: "2"
-    gcp_kms: "3"
-  - path_regex: ""
-    kms: foo
-    pgp: bar
-    gcp_kms: baz
-destination_rules:
-  - vault_path: "foobar/"
-    path_regex: "vault-v2/*"
-  - vault_path: "barfoo/"
-    vault_kv_mount_name: "kv/"
-    vault_kv_version: 1
-    path_regex: "vault-v1/*"
-`)
-
 var sampleConfigWithInvalidComplicatedRegexp = []byte(`
 creation_rules:
   - path_regex: "[ ]\\K(?<!\\d )(?="
-    kms: default
+    age: ` + r1 + `
 `)
 
 var sampleConfigWithComplicatedRegexp = []byte(`
 creation_rules:
   - path_regex: "stage/dev/feature-.*"
-    kms: dev-feature
+    age: ` + r2 + `
   - path_regex: "stage/dev/.*"
-    kms: dev
+    age: ` + r3 + `
   - path_regex: "stage/staging/.*"
-    kms: staging
+    age: ` + r4 + `
   - path_regex: "stage/.*/.*"
-    kms: default
+    age: ` + r1 + `
 `)
 
 func parseConfigFile(confBytes []byte, t *testing.T) *configFile {
@@ -434,19 +238,11 @@ func TestLoadConfigFile(t *testing.T) {
 		CreationRules: []creationRule{
 			{
 				PathRegex: "foobar*",
-				KMS:       "1",
-				PGP:       "2",
-				GCPKMS:    "3",
-				HCKms:     []string{"tr-west-1:test-key-1"},
-				VaultURI:  "http://4:8200/v1/4/keys/4",
+				Age:       r1,
 			},
 			{
 				PathRegex: "",
-				KMS:       "foo",
-				PGP:       "bar",
-				GCPKMS:    "baz",
-				HCKms:     []string{"tr-west-1:test-key-2"},
-				VaultURI:  "http://127.0.1.1/v1/baz/keys/baz",
+				Age:       r2,
 			},
 		},
 	}
@@ -458,65 +254,20 @@ func TestLoadConfigFile(t *testing.T) {
 }
 
 func TestLoadConfigFileWithGroups(t *testing.T) {
-	bam := "bam"
 	expected := configFile{
 		CreationRules: []creationRule{
 			{
 				PathRegex: "foobar*",
-				KMS:       "1",
-				PGP:       "2",
+				Age:       r1,
 			},
 			{
 				PathRegex: "",
 				KeyGroups: []keyGroup{
 					{
-						KMS: []kmsKey{
-							{
-								Arn:        "foo",
-								AwsProfile: "bar",
-							},
-							{
-								Arn: "foo",
-								Context: map[string]*string{
-									"baz": &bam,
-								},
-							},
-							{
-								Arn:        "foo",
-								AwsProfile: "bar",
-								Context: map[string]*string{
-									"baz": &bam,
-								},
-							},
-							{
-								Arn:  "foo",
-								Role: "123",
-							},
-							{
-								Arn:        "foo",
-								AwsProfile: "bar",
-								Context: map[string]*string{
-									"baz": &bam,
-								},
-								Role: "123",
-							},
-						},
-						PGP:     []string{"bar"},
-						GCPKMS:  []gcpKmsKey{{ResourceID: "foo"}},
-						HCKms:   []hckmsKey{{KeyID: "tr-west-1:test-key-1"}},
-						AzureKV: []azureKVKey{{VaultURL: "https://foo.vault.azure.net", Key: "foo-key", Version: "fooversion"}},
-						Vault:   []string{"https://foo.vault:8200/v1/foo/keys/foo-key"},
+						Age: []string{r2, r3},
 					},
 					{
-						KMS: []kmsKey{{Arn: "baz", AwsProfile: "foo"}},
-						PGP: []string{"qux"},
-						GCPKMS: []gcpKmsKey{
-							{ResourceID: "bar"},
-							{ResourceID: "baz"},
-						},
-						HCKms:   []hckmsKey{{KeyID: "tr-west-1:test-key-2"}},
-						AzureKV: []azureKVKey{{VaultURL: "https://bar.vault.azure.net", Key: "bar-key", Version: "barversion"}},
-						Vault:   []string{"https://baz.vault:8200/v1/baz/keys/baz-key"},
+						Age: []string{r4},
 					},
 				},
 			},
@@ -546,34 +297,15 @@ func TestLoadConfigFileWithMerge(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, 2, len(conf.KeyGroups))
 	assert.Equal(t, []string{
-		"hc_vault: https://foo.vault:8200/v1/foo/keys/foo-key",
+		"age: " + r1, // key00
 	}, ids(conf.KeyGroups[0]))
 	assert.Equal(t, []string{
-		"pgp: foo",                 // key01
-		"kms: foo||foo",            //key02
-		"kms: foo+123|baz:bam|bar", //key03
-		"gcp_kms: foo",             //key04
-		"azure_kv: https://foo.vault.azure.net/keys/foo-key/fooversion", //key05
-		"hc_vault: https://bar.vault:8200/v1/bar/keys/bar-key",          //key06
-		"pgp: bar",      //key07
-		"kms: bar||bar", //key08
-		"gcp_kms: bar",  //key09
-		"gcp_kms: baz",  //key10
-		"azure_kv: https://bar.vault.azure.net/keys/bar-key/barversion", //key11
-		"hc_vault: https://baz.vault:8200/v1/baz/keys/baz-key",          //key12
-		"pgp: baz",      //key13
-		"kms: baz||baz", //key14
-		"hc_vault: https://foo.vault:8200/v1/foo/keys/foo-key", //key15
-		"pgp: qux",       //key16
-		"kms: qux||qux",  //key17
-		"kms: baz||bar",  //key18
-		"kms: baz+123",   //key19
-		"gcp_kms: qux",   //key20
-		"gcp_kms: fnord", //key21
-		"azure_kv: https://baz.vault.azure.net/keys/baz-key/bazversion", //key22
-		"hc_vault: https://qux.vault:8200/v1/qux/keys/qux-key",          //key23
-		"kms: fnord||fnord", //key24
-		"hc_vault: https://fnord.vault:8200/v1/fnord/keys/fnord-key", //key25
+		"age: " + r2, // key01
+		"age: " + r3, // key02
+		"age: " + r4, // key03
+		"age: " + r5, // key04
+		"age: " + r7, // key05
+		"age: " + r6, // key06
 	}, ids(conf.KeyGroups[1]))
 }
 
@@ -590,9 +322,9 @@ func TestLoadConfigFileWithInvalidComplicatedRegexp(t *testing.T) {
 
 func TestLoadConfigFileWithComplicatedRegexp(t *testing.T) {
 	for filePath, k := range map[string]string{
-		"stage/prod/api.yml":        "default",
-		"stage/dev/feature-foo.yml": "dev-feature",
-		"stage/dev/api.yml":         "dev",
+		"stage/prod/api.yml":        r1,
+		"stage/dev/feature-foo.yml": r2,
+		"stage/dev/api.yml":         r3,
 	} {
 		conf, err := parseCreationRuleForFile(parseConfigFile(sampleConfigWithComplicatedRegexp, t), "/conf/path", filePath, nil)
 		assert.Nil(t, err)
@@ -621,40 +353,30 @@ func TestLoadConfigFileWithOnlyDestinationRules(t *testing.T) {
 func TestKeyGroupsForFile(t *testing.T) {
 	conf, err := parseCreationRuleForFile(parseConfigFile(sampleConfig, t), "/conf/path", "foobar2000", nil)
 	assert.Nil(t, err)
-	assert.Equal(t, "2", conf.KeyGroups[0][0].ToString())
-	assert.Equal(t, "1", conf.KeyGroups[0][1].ToString())
+	assert.Equal(t, r1, conf.KeyGroups[0][0].ToString())
 	conf, err = parseCreationRuleForFile(parseConfigFile(sampleConfig, t), "/conf/path", "whatever", nil)
 	assert.Nil(t, err)
-	assert.Equal(t, "bar", conf.KeyGroups[0][0].ToString())
-	assert.Equal(t, "foo", conf.KeyGroups[0][1].ToString())
+	assert.Equal(t, r2, conf.KeyGroups[0][0].ToString())
 }
 
 func TestKeyGroupsForFileWithPath(t *testing.T) {
 	conf, err := parseCreationRuleForFile(parseConfigFile(sampleConfigWithPath, t), "/conf/path", "foo/bar2000", nil)
 	assert.Nil(t, err)
-	assert.Equal(t, "2", conf.KeyGroups[0][0].ToString())
-	assert.Equal(t, "1", conf.KeyGroups[0][1].ToString())
+	assert.Equal(t, r1, conf.KeyGroups[0][0].ToString())
 	conf, err = parseCreationRuleForFile(parseConfigFile(sampleConfigWithPath, t), "/conf/path", "somefilename.yml", nil)
 	assert.Nil(t, err)
-	assert.Equal(t, "baggins", conf.KeyGroups[0][0].ToString())
-	assert.Equal(t, "bilbo", conf.KeyGroups[0][1].ToString())
+	assert.Equal(t, r3, conf.KeyGroups[0][0].ToString())
 	conf, err = parseCreationRuleForFile(parseConfigFile(sampleConfig, t), "/conf/path", "whatever", nil)
 	assert.Nil(t, err)
-	assert.Equal(t, "bar", conf.KeyGroups[0][0].ToString())
-	assert.Equal(t, "foo", conf.KeyGroups[0][1].ToString())
+	assert.Equal(t, r2, conf.KeyGroups[0][0].ToString())
 }
 
 func TestKeyGroupsForFileWithGroups(t *testing.T) {
 	conf, err := parseCreationRuleForFile(parseConfigFile(sampleConfigWithGroups, t), "/conf/path", "whatever", nil)
 	assert.Nil(t, err)
-	assert.Equal(t, "bar", conf.KeyGroups[0][0].ToString())
-	assert.Equal(t, "foo||bar", conf.KeyGroups[0][1].ToString())
-	assert.Equal(t, "foo|baz:bam", conf.KeyGroups[0][2].ToString())
-	assert.Equal(t, "foo|baz:bam|bar", conf.KeyGroups[0][3].ToString())
-	assert.Equal(t, "foo+123", conf.KeyGroups[0][4].ToString())
-	assert.Equal(t, "foo+123|baz:bam|bar", conf.KeyGroups[0][5].ToString())
-	assert.Equal(t, "qux", conf.KeyGroups[1][0].ToString())
-	assert.Equal(t, "baz||foo", conf.KeyGroups[1][1].ToString())
+	assert.Equal(t, r2, conf.KeyGroups[0][0].ToString())
+	assert.Equal(t, r3, conf.KeyGroups[0][1].ToString())
+	assert.Equal(t, r4, conf.KeyGroups[1][0].ToString())
 }
 
 func TestLoadConfigFileWithUnencryptedSuffix(t *testing.T) {
@@ -712,40 +434,13 @@ func TestLoadConfigFileWithAmbiguousPath(t *testing.T) {
 	assert.NotNil(t, err)
 }
 
-func TestLoadConfigFileWithDestinationRule(t *testing.T) {
-	conf, err := parseDestinationRuleForFile(parseConfigFile(sampleConfigWithDestinationRule, t), "barfoo", nil)
-	assert.Nil(t, err)
-	assert.Equal(t, "newpgp", conf.KeyGroups[0][0].ToString())
-	assert.NotNil(t, conf.Destination)
-	assert.Equal(t, "s3://foobar/test/barfoo", conf.Destination.Path("barfoo"))
-}
-
-func TestLoadConfigFileWithVaultDestinationRules(t *testing.T) {
-	conf, err := parseDestinationRuleForFile(parseConfigFile(sampleConfigWithVaultDestinationRules, t), "vault-v2/barfoo", nil)
-	assert.Nil(t, err)
-	assert.NotNil(t, conf.Destination)
-	assert.Contains(t, conf.Destination.Path("barfoo"), "/v1/secret/data/foobar/barfoo")
-	conf, err = parseDestinationRuleForFile(parseConfigFile(sampleConfigWithVaultDestinationRules, t), "vault-v1/barfoo", nil)
-	assert.Nil(t, err)
-	assert.NotNil(t, conf.Destination)
-	assert.Contains(t, conf.Destination.Path("barfoo"), "/v1/kv/barfoo/barfoo")
-}
-
 func TestCreationRuleNativeKeyLists(t *testing.T) {
 	var sampleConfigWithNativeKeyLists = []byte(`
 creation_rules:
   - path_regex: native_list*
-    pgp:
-      - "85D77543B3D624B63CEA9E6DBC17301B491B3F21"  # name@email.com
-      - "FBC7B9E2A4F9289AC0C1D4843D16CEE4A27381B4"  # server_XYZ
-    kms:
-      - "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012"
     age:
-      - "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
-    gcp_kms:
-      - "projects/test-project/locations/global/keyRings/test-ring/cryptoKeys/test-key"
-    hc_vault_transit_uri:
-      - "https://vault.example.com:8200/v1/transit/keys/key1"
+      - "` + r1 + `"  # name@email.com
+      - "` + r2 + `"  # server_XYZ
 `)
 	conf, err := parseCreationRuleForFile(parseConfigFile(sampleConfigWithNativeKeyLists, t), "/conf/path", "native_list_test", nil)
 	assert.Nil(t, err)
@@ -754,168 +449,97 @@ creation_rules:
 	}
 
 	assert.True(t, len(conf.KeyGroups) == 1)
-	assert.True(t, len(conf.KeyGroups[0]) == 6)
+	assert.True(t, len(conf.KeyGroups[0]) == 2)
 
 	keyTypeCounts := make(map[string]int)
 	for _, key := range conf.KeyGroups[0] {
 		keyTypeCounts[key.TypeToIdentifier()]++
 	}
 
-	assert.Equal(t, 2, keyTypeCounts["pgp"])
-	assert.Equal(t, 1, keyTypeCounts["kms"])
-	assert.Equal(t, 1, keyTypeCounts["age"])
-	assert.Equal(t, 1, keyTypeCounts["gcp_kms"])
-	assert.Equal(t, 1, keyTypeCounts["hc_vault"])
+	assert.Equal(t, 2, keyTypeCounts["age"])
 }
 
-// Test configurations with multiple destinations should fail
-var sampleConfigWithS3GCSConflict = []byte(`
-destination_rules:
-  - path_regex: '^test/.*'
-    s3_bucket: 'my-s3-bucket'
-    s3_prefix: 'sops/'
-    gcs_bucket: 'my-gcs-bucket'
-    gcs_prefix: 'sops/'
-    recreation_rule:
-      kms: 'arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012'
-`)
-
-var sampleConfigWithS3VaultConflict = []byte(`
-destination_rules:
-  - path_regex: '^test/.*'
-    s3_bucket: 'my-s3-bucket'
-    s3_prefix: 'sops/'
-    vault_path: 'secret/sops'
-    vault_address: 'https://vault.example.com'
-    recreation_rule:
-      kms: 'arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012'
-`)
-
-var sampleConfigWithGCSVaultConflict = []byte(`
-destination_rules:
-  - path_regex: '^test/.*'
-    gcs_bucket: 'my-gcs-bucket'
-    gcs_prefix: 'sops/'
-    vault_path: 'secret/sops'
-    vault_address: 'https://vault.example.com'
-    recreation_rule:
-      kms: 'arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012'
-`)
-
-var sampleConfigWithAllThreeDestinations = []byte(`
-destination_rules:
-  - path_regex: '^test/.*'
-    s3_bucket: 'my-s3-bucket'
-    s3_prefix: 'sops/'
-    gcs_bucket: 'my-gcs-bucket'
-    gcs_prefix: 'sops/'
-    vault_path: 'secret/sops'
-    vault_address: 'https://vault.example.com'
-    recreation_rule:
-      kms: 'arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012'
-`)
-
-func TestDestinationValidationS3GCSConflict(t *testing.T) {
-	_, err := parseDestinationRuleForFile(parseConfigFile(sampleConfigWithS3GCSConflict, t), "test/secrets.yaml", nil)
-	assert.NotNil(t, err, "Expected error when both S3 and GCS destinations are specified")
-	if err != nil {
-		assert.Contains(t, err.Error(), "more than one destinations were found")
+// TestCreationRuleRejectsUnsupportedKeyTypes covers the key fields of a
+// creation rule this build does not carry. A rule that names one of them
+// fails with keys.UnsupportedKeyTypeError; it is never read with fewer
+// recipients than it declares.
+func TestCreationRuleRejectsUnsupportedKeyTypes(t *testing.T) {
+	assertUnsupported := func(t *testing.T, confBytes []byte, keyType string) {
+		t.Helper()
+		conf, err := parseCreationRuleForFile(parseConfigFile(confBytes, t), "/conf/path", "secrets.yaml", nil)
+		var unsupported *keys.UnsupportedKeyTypeError
+		if assert.True(t, errors.As(err, &unsupported), "got %v", err) {
+			assert.Equal(t, keyType, unsupported.KeyType)
+			assert.Equal(t, "unsupported key type "+keyType+" (age-only build)", err.Error())
+		}
+		assert.Nil(t, conf)
 	}
-}
 
-func TestDestinationValidationS3VaultConflict(t *testing.T) {
-	_, err := parseDestinationRuleForFile(parseConfigFile(sampleConfigWithS3VaultConflict, t), "test/secrets.yaml", nil)
-	assert.NotNil(t, err, "Expected error when both S3 and Vault destinations are specified")
-	if err != nil {
-		assert.Contains(t, err.Error(), "more than one destinations were found")
-	}
-}
-
-func TestDestinationValidationGCSVaultConflict(t *testing.T) {
-	_, err := parseDestinationRuleForFile(parseConfigFile(sampleConfigWithGCSVaultConflict, t), "test/secrets.yaml", nil)
-	assert.NotNil(t, err, "Expected error when both GCS and Vault destinations are specified")
-	if err != nil {
-		assert.Contains(t, err.Error(), "more than one destinations were found")
-	}
-}
-
-func TestDestinationValidationAllThreeDestinationsConflict(t *testing.T) {
-	_, err := parseDestinationRuleForFile(parseConfigFile(sampleConfigWithAllThreeDestinations, t), "test/secrets.yaml", nil)
-	assert.NotNil(t, err, "Expected error when all three destinations are specified")
-	if err != nil {
-		assert.Contains(t, err.Error(), "more than one destinations were found")
-	}
-}
-
-func TestDestinationValidationSingleS3Destination(t *testing.T) {
-	validS3Config := []byte(`
-destination_rules:
-  - path_regex: '^test/.*'
-    s3_bucket: 'my-s3-bucket'
-    s3_prefix: 'sops/'
-    recreation_rule:
-      kms: 'arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012'
-`)
-	conf, err := parseDestinationRuleForFile(parseConfigFile(validS3Config, t), "test/secrets.yaml", nil)
-	assert.Nil(t, err)
-	assert.NotNil(t, conf.Destination)
-	assert.Contains(t, conf.Destination.Path("secrets.yaml"), "s3://my-s3-bucket/sops/secrets.yaml")
-}
-
-func TestDestinationValidationSingleGCSDestination(t *testing.T) {
-	validGCSConfig := []byte(`
-destination_rules:
-  - path_regex: '^test/.*'
-    gcs_bucket: 'my-gcs-bucket'
-    gcs_prefix: 'sops/'
-    recreation_rule:
-      kms: 'arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012'
-`)
-	conf, err := parseDestinationRuleForFile(parseConfigFile(validGCSConfig, t), "test/secrets.yaml", nil)
-	assert.Nil(t, err)
-	assert.NotNil(t, conf.Destination)
-	assert.Contains(t, conf.Destination.Path("secrets.yaml"), "gcs://my-gcs-bucket/sops/secrets.yaml")
-}
-
-func TestDestinationValidationSingleVaultDestination(t *testing.T) {
-	validVaultConfig := []byte(`
-destination_rules:
-  - path_regex: '^test/.*'
-    vault_path: 'secret/sops'
-    vault_address: 'https://vault.example.com'
-    recreation_rule:
-      kms: 'arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012'
-`)
-	conf, err := parseDestinationRuleForFile(parseConfigFile(validVaultConfig, t), "test/secrets.yaml", nil)
-	assert.Nil(t, err)
-	assert.NotNil(t, conf.Destination)
-	assert.Contains(t, conf.Destination.Path("secrets.yaml"), "https://vault.example.com/v1/secret/data/secret/sops/secrets.yaml")
-}
-
-// TestKeyGroupsForFileWithExternalEncryptionContext tests that when kmsEncryptionContext
-// is passed to parseCreationRuleForFile, the resulting KMS keys have the encryption context set.
-// This is a regression test for https://github.com/getsops/sops/issues/1972
-func TestKeyGroupsForFileWithExternalEncryptionContext(t *testing.T) {
-	// Config with flat KMS format (not key_groups) - this is where external context applies
-	var sampleConfigWithFlatKMS = []byte(`
+	for keyType, value := range map[string]string{
+		"pgp":                  `"85D77543B3D624B63CEA9E6DBC17301B491B3F21"`,
+		"kms":                  `"arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012"`,
+		"gcp_kms":              `"projects/test-project/locations/global/keyRings/test-ring/cryptoKeys/test-key"`,
+		"hckms":                `["tr-west-1:test-key-1"]`,
+		"azure_keyvault":       `"https://foo.vault.azure.net/keys/foo-key/fooversion"`,
+		"hc_vault_transit_uri": `"https://vault.example.com:8200/v1/transit/keys/key1"`,
+	} {
+		t.Run("flat/"+keyType, func(t *testing.T) {
+			// Alongside an age recipient: the rule is still rejected.
+			assertUnsupported(t, []byte(`
 creation_rules:
   - path_regex: ""
-    kms: "arn:aws:kms:us-west-2:123456789012:key/12345678-1234-1234-1234-123456789012"
-`)
-
-	// External encryption context passed via --encryption-context flag
-	appName := "myapp"
-	kmsEncryptionContext := map[string]*string{
-		"AppName": &appName,
+    age: `+r1+`
+    `+keyType+`: `+value+`
+`), keyType)
+			// Alone: rejected with the same error, not read as "no keys".
+			assertUnsupported(t, []byte(`
+creation_rules:
+  - path_regex: ""
+    `+keyType+`: `+value+`
+`), keyType)
+		})
 	}
 
-	conf, err := parseCreationRuleForFile(parseConfigFile(sampleConfigWithFlatKMS, t), "/conf/path", "secrets.yaml", kmsEncryptionContext)
-	assert.Nil(t, err)
-	assert.NotNil(t, conf)
-	assert.Equal(t, 1, len(conf.KeyGroups))
-	assert.Equal(t, 1, len(conf.KeyGroups[0]))
+	for keyType, value := range map[string]string{
+		"pgp":            `["85D77543B3D624B63CEA9E6DBC17301B491B3F21"]`,
+		"kms":            `[{arn: "arn:aws:kms:us-east-1:123456789012:key/1234", aws_profile: bar}]`,
+		"gcp_kms":        `[{resource_id: foo}]`,
+		"hckms":          `[{key_id: "tr-west-1:test-key-1"}]`,
+		"azure_keyvault": `[{vaultUrl: "https://foo.vault.azure.net", key: foo-key, version: fooversion}]`,
+		"hc_vault":       `["https://foo.vault:8200/v1/foo/keys/foo-key"]`,
+	} {
+		t.Run("key_groups/"+keyType, func(t *testing.T) {
+			assertUnsupported(t, []byte(`
+creation_rules:
+  - path_regex: ""
+    key_groups:
+    - age: ["`+r1+`"]
+    - age: ["`+r2+`"]
+      `+keyType+`: `+value+`
+`), keyType)
+		})
+		t.Run("merge/"+keyType, func(t *testing.T) {
+			assertUnsupported(t, []byte(`
+creation_rules:
+  - path_regex: ""
+    key_groups:
+    - merge:
+      - age: ["`+r1+`"]
+      - `+keyType+`: `+value+`
+      age: ["`+r2+`"]
+`), keyType)
+		})
+	}
 
-	// The KMS key should have the encryption context applied
-	// Format: ARN|context where context is "AppName:myapp"
-	assert.Equal(t, "arn:aws:kms:us-west-2:123456789012:key/12345678-1234-1234-1234-123456789012|AppName:myapp", conf.KeyGroups[0][0].ToString())
+	// A rule that does not match the file is not inspected: the error stays
+	// scoped to the rule the file selects.
+	conf, err := parseCreationRuleForFile(parseConfigFile([]byte(`
+creation_rules:
+  - path_regex: other.*
+    kms: "arn:aws:kms:us-east-1:123456789012:key/1234"
+  - path_regex: ""
+    age: `+r1+`
+`), t), "/conf/path", "secrets.yaml", nil)
+	assert.Nil(t, err)
+	assert.Equal(t, r1, conf.KeyGroups[0][0].ToString())
 }
