@@ -45,6 +45,7 @@ Directories, relative to the repository root:
 | `stores/dotenv/`, `stores/ini/` | the two stores lok8s does not read |
 | `keyservice/keyservice.proto`, `keyservice/*.pb.go` | the gRPC key service transport |
 | `functional-tests/`, `rust-toolchain.toml` | the Rust tests that drive the CLI |
+| `.github/workflows/*` (not the `kubehz-*` files) | upstream's CI and release workflows |
 
 Edits inside packages that stay:
 
@@ -64,10 +65,14 @@ Edits inside packages that stay:
 | `version/version.go` | `PrintVersion` (the `urfave/cli` command) is gone. `Version` and `AIsNewerThanB` stay. |
 | `README.rst` | A note at the top says what this fork is and points here. The rest of the file is upstream's. |
 
-Kept untouched on purpose: `.github/workflows/*`, `Makefile`,
-`.goreleaser.yaml` and `docs/`. They still describe the upstream CLI and
-its release. GitHub Actions are disabled on the fork, so none of the
-workflows run. Taking upstream's side for them in a merge is always
+Upstream's workflows are removed because GitHub runs them when Actions is
+on: `release.yml` would start on each `v*-age.*` tag, and `codeql.yml` and
+`docs.yml` have a schedule. They build and test the upstream CLI, which the
+fork does not have. The workflows of the fork are named `kubehz-*`.
+
+Kept untouched on purpose: `Makefile`, `.goreleaser.yaml`,
+`.github/dependabot.yaml` and `docs/`. They still describe the upstream CLI
+and its release. Taking upstream's side for them in a merge is always
 correct.
 
 Tests: `config/config_test.go` and `stores/metadata_test.go` were rewritten
@@ -108,7 +113,8 @@ Resolve the conflicts with these rules:
 1. Deleted directories come back as "added by them". Delete them again:
    `git rm -r kms gcpkms azkv hckms hcvault pgp publish audit stores/dotenv stores/ini functional-tests`
    and every file under `cmd/sops/` except `common/`, `formats/`, `codes/`.
-   Delete `keyservice/keyservice.proto` and `keyservice/*.pb.go`.
+   Delete `keyservice/keyservice.proto` and `keyservice/*.pb.go`, and each
+   file under `.github/workflows/` that is not a `kubehz-*` file.
 2. For the files in the second table above, take upstream's side for
    everything outside the described trim, then re-apply the trim. The trim
    is small in every file; reading the fork's version next to upstream's
