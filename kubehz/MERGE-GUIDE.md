@@ -13,7 +13,10 @@ backend except age removed. The module path in `go.mod` is unchanged:
 directive, so the import paths in their code stay upstream's.
 
 `main` is upstream's `main`. Do not push to it. All fork work happens on
-`kubehz/age-only`.
+`kubehz/age-only`. The default branch of the repository must be
+`kubehz/age-only`: GitHub starts the schedule of the sync job (below) from
+the default branch only, and Dependabot reads the dependency graph of the
+default branch.
 
 ## Why
 
@@ -145,6 +148,37 @@ go list -deps ./... | grep -cE 'aws|cloud.google|azure|vault|grpc|protobuf|envoy
 Tag the result `v3.X.Y-age.N` (annotated), where `N` starts at 1 for each
 upstream version and increases for a re-release on the same base. Push the
 branch and the tag. Do not push `main`.
+
+## The weekly sync job
+
+`.github/workflows/kubehz-upstream-sync.yml` runs each Tuesday at 05:53
+UTC, and by hand (an explicit tag, and a dry run). It needs Actions on and
+`kubehz/age-only` as the default branch.
+
+- `kubehz/sync-upstream.sh <tag>` makes `sync/<tag>` from
+  `kubehz/age-only` and merges the newest upstream release tag. It does
+  rule 1 above (it removes again each path that the fork removed), takes
+  upstream's side for `go.mod` and `go.sum` and runs `go mod tidy`. Any
+  other conflict stops it. Then it checks that the files of the fork are
+  the same and that the three contract tests exist, and runs the commands
+  above (gofmt, go vet, go test, the dependency gate). You can run the
+  same script on a workstation.
+- When all of that passes, the job pushes `sync/<tag>` and opens a PR
+  into `kubehz/age-only`. The PR waits for a person: read the upstream
+  changes to the files of the second table (rules 2 to 5), merge it as a
+  merge commit, tag it, and bump lok8s.
+- A conflict, a failed check or gate, a refused push or PR, a sync PR
+  that is open for 14 days or more, and a failed step: an issue with the
+  label `ci-red:upstream-sync`, and a failed run. The kubehz ops agent
+  watches both. While issues are off on this repository, the failed run
+  is the only signal, and the job summary has the report.
+
+The job uses the secret `UPSTREAM_SYNC_TOKEN` when it is set, else
+`GITHUB_TOKEN`. GITHUB_TOKEN cannot push upstream commits that change
+`.github/workflows`, and cannot open a PR while "Allow GitHub Actions to
+create and approve pull requests" is off. The job then opens an issue with
+the step to do by hand. `kubehz/upstream-sync_test.sh` tests the job
+against a fake origin, a fake upstream and a stub of the API.
 
 ## How lo consumes it
 
