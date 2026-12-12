@@ -164,14 +164,19 @@ UTC, and by hand (an explicit tag, and a dry run). It needs Actions on and
   contract tests exist, and runs the commands above (gofmt, go vet, go
   test, the dependency gate). You can run the same script on a
   workstation. These commands run upstream code, so this job has read
-  access only and no secret. It keeps the merge commit as a git bundle.
+  access only, no secret and no access to the Actions cache. It merges into
+  the commit of `kubehz/age-only` that the first job of the run pinned, and
+  keeps the merge commit as a git bundle.
 - The `publish` job, on a new runner: `kubehz/verify-sync.sh` checks the
   bundle with git objects only (no checkout, no go). The commit must be the
-  one that the test job reported, its parents a commit of
-  `kubehz/age-only` and the upstream tag, and its tree the tree of
-  `git merge-tree` of the two parents, except the removed paths and
-  `go.mod` and `go.sum`. `go.mod` must keep its module line and get no new
-  replace directive. Then the job pushes `sync/<tag>` and opens a PR into
+  one that the test job reported, its parents the pinned commit of
+  `kubehz/age-only` (not an older one) and the upstream tag. Each conflict
+  of `git merge-tree` of the two parents must be on a removed path or on
+  `go.mod` or `go.sum`, the tree must be the tree of that merge except the
+  removed paths and `go.mod` and `go.sum`, and no changed file may keep a
+  conflict marker. `go.mod` must keep its module line and get no new
+  replace directive. Only the steps after that check get the token. Then
+  the job pushes `sync/<tag>` and opens a PR into
   `kubehz/age-only`. The PR waits for a person: read the upstream changes
   to the files of the second table (rules 2 to 5) and the diff of `go.mod`
   and `go.sum`, merge it as a merge commit, tag it, and bump lok8s.

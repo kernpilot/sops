@@ -219,8 +219,9 @@ at() { git -C "$1" cat-file -e "HEAD:$2" 2>/dev/null; }
 reset_api
 checkout "$WORK/c0"
 step "Read the sync state" "$WORK/c0"
-if [[ $rc -eq 0 && "$(output base)" == v1.0.0 && "$(output target)" == v1.0.4 && -z "$(output skip)" ]]; then
-  pass "state: base v1.0.0 on kubehz/age-only, target v1.0.4 (the rc tag and the fork tag do not count)"
+if [[ $rc -eq 0 && "$(output base)" == v1.0.0 && "$(output target)" == v1.0.4 && -z "$(output skip)" &&
+  "$(output fork_sha)" == "$BASE0" ]]; then
+  pass "state: base v1.0.0 on kubehz/age-only, target v1.0.4 (the rc tag and the fork tag do not count), the branch pinned"
 else fail "state: rc=$rc outputs=[$(tr '\n' ' ' <<<"$OUTPUTS")] $(short "$OUT")"; fi
 step "Read the sync state" "$WORK/c0" INPUT_TAG=v1.0.0
 if [[ $rc -eq 0 && "$(output skip)" == true ]]; then pass "state: a tag that kubehz/age-only has is skipped"; else fail "state skip: rc=$rc"; fi
@@ -255,9 +256,9 @@ git -C "$WORK/origin.git" update-ref -d refs/heads/sync/v1.0.4
 # --- test: rule 1 and go.mod, resolved by the script, and the bundle ------------
 reset_api
 checkout "$WORK/c1"
-step "Merge and test" "$WORK/c1" TAG=v1.0.1
+step "Merge and test" "$WORK/c1" TAG=v1.0.1 FORK_SHA="$BASE0"
 report="$WORK/rt/sync/report.md"
-base_sha=$(output base_sha)
+base_sha="$BASE0"
 c1="$WORK/c1"
 if [[ "$(output rc)" == 0 && "$(git -C "$c1" log -1 --format=%P HEAD | wc -w)" == 2 && "$base_sha" == "$BASE0" ]] &&
   ! at "$c1" kms/a.go && ! at "$c1" kms/new.go && ! at "$c1" cmd/sops/main.go && ! at "$c1" functional-tests/x &&
@@ -270,7 +271,7 @@ if git -C "$c1" show HEAD:go.mod | grep -q 'a v2' && ! git -C "$c1" show HEAD:go
   grep -q 'the side of upstream, then go mod tidy' "$report" && grep -q 'Removed again (rule 1 of the merge guide): 6 paths' "$report"; then
   pass "go.mod: upstream's side, then go mod tidy; the report counts the removed paths"
 else fail "go.mod: $(git -C "$c1" show HEAD:go.mod | tr '\n' ' ') report=$(tr '\n' ' ' <"$report")"; fi
-step "Bundle the merge" "$WORK/c1" TAG=v1.0.1 BASE_SHA="$base_sha"
+step "Bundle the merge" "$WORK/c1" TAG=v1.0.1 FORK_SHA="$base_sha"
 head=$(output head)
 cp "$WORK/rt/sync/sync.bundle" "$WORK/good.bundle"
 tag1=$(git -C "$WORK/up" rev-parse 'v1.0.1^{commit}')
@@ -286,7 +287,7 @@ else fail "bundle: rc=$rc head=$head prereqs=$prereqs $(short "$OUT")"; fi
 # verify <dir> <head> [base]: the bundle in $WORK/rt/sync, then the step.
 verify() {
   reset_api
-  step "Verify the merge" "$1" TAG="${TAG_V:-v1.0.1}" HEAD_SHA="$2" BASE_SHA="${3:-$base_sha}"
+  step "Verify the merge" "$1" TAG="${TAG_V:-v1.0.1}" HEAD_SHA="$2" FORK_SHA="${3:-$base_sha}"
 }
 fresh "$WORK/p1"
 verify "$WORK/p1" "$head"
@@ -394,10 +395,87 @@ fresh "$WORK/p8"
 verify "$WORK/p8" "$head"
 if [[ $rc -eq 1 && "$OUT" == *"the bundle is not valid here"* ]]; then pass "verify: a broken bundle fails"; else fail "verify broken: rc=$rc $(short "$OUT" 5)"; fi
 
+# A conflict that the sync does not resolve (s.txt in v1.0.2), resolved by
+# hand to the side of the fork: the check refuses it before the tree.
+tag2=$(git -C "$WORK/up" rev-parse 'v1.0.2^{commit}')
+git -C "$WORK/evil" checkout -q -B sync/v1.0.2 "$BASE0"
+git -C "$WORK/evil" merge -q --no-ff --no-edit v1.0.2 >/dev/null 2>&1 || true
+git -C "$WORK/evil" checkout -q --ours s.txt
+git -C "$WORK/evil" add s.txt
+git -C "$WORK/evil" commit -q --no-edit
+ours=$(git -C "$WORK/evil" rev-parse HEAD)
+git -C "$WORK/evil" bundle create -q "$WORK/rt/sync/sync.bundle" refs/heads/sync/v1.0.2 "^$BASE0" "^$tag2" 2>/dev/null
+fresh "$WORK/p9"
+TAG_V=v1.0.2 verify "$WORK/p9" "$ours"
+if [[ $rc -eq 1 && "$OUT" == *"conflicts outside the removed paths and go.mod and go.sum"* && "$OUT" == *"  s.txt"* ]]; then
+  pass "verify: a conflict on a path that the sync does not resolve fails"
+else fail "verify conflict path: rc=$rc $(short "$OUT" 5)"; fi
+
+# go.mod keeps the conflict as git merge-tree wrote it: the tree equals the
+# merge there, so only the marker check sees it.
+# (merge-tree exits 1 on a conflict.)
+conflicted=$(git -C "$WORK/evil" merge-tree --write-tree --no-messages "$BASE0" "$tag1" | head -n1) || true
+evil=$(amend "go.mod keeps the conflict" sh -c "git cat-file blob '${conflicted}:go.mod' >go.mod")
+bad_bundle "$evil"
+fresh "$WORK/p10"
+verify "$WORK/p10" "$evil"
+if [[ $rc -eq 1 && "$OUT" == *"files of the merge have conflict markers"* && "$OUT" == *"  go.mod"* ]] &&
+  git -C "$WORK/evil" show "$evil:go.mod" | grep -q '^<<<<<<<'; then
+  pass "verify: a conflict marker left in go.mod fails"
+else fail "verify markers: rc=$rc $(short "$OUT" 5)"; fi
+
+# A path from upstream with an LF and a workflow command in its name, under a
+# removed directory: upstream tag v1.0.6 adds it, the merge keeps it, so the
+# check fails with the path in its message. The message is escaped. (The tag
+# goes away after the case: it is not a release for the other cases.)
+git -C "$WORK/up" checkout -q -b r6 v1.0.0
+printf 'x\n' >"$WORK/up/kms/"$'evil\n::warning::injected 100%'
+git -C "$WORK/up" add -A
+git -C "$WORK/up" commit -q -m "upstream: a path in kms/"
+git -C "$WORK/up" tag v1.0.6
+git -C "$WORK/evil" fetch -q "$WORK/up" 'refs/tags/v1.0.6:refs/tags/v1.0.6'
+git -C "$WORK/evil" checkout -q -B sync/v1.0.6 "$BASE0"
+git -C "$WORK/evil" merge -q --no-ff --no-edit v1.0.6
+inj=$(git -C "$WORK/evil" rev-parse HEAD)
+git -C "$WORK/evil" bundle create -q "$WORK/rt/sync/sync.bundle" refs/heads/sync/v1.0.6 "^$BASE0" "^$(git -C "$WORK/up" rev-parse 'v1.0.6^{commit}')" 2>/dev/null
+fresh "$WORK/p11"
+TAG_V=v1.0.6 verify "$WORK/p11" "$inj"
+if [[ $rc -eq 1 && "$(grep -c '^::warning' <<<"$OUT")" -eq 0 && "$OUT" == *"removed: kms/evil%0A::warning::injected 100%25"* &&
+  "$(grep -c '^::' "$WORK/rt/issue/publish.md")" -eq 0 && "$(itext publish)" == *"evil%0A::warning::injected"* ]]; then
+  pass "verify: a path with an LF and a command is escaped in the log and the issue text"
+else fail "verify escape: rc=$rc $(grep -n '::' <<<"$OUT" | head -n 5 | tr '\n' ' ')"; fi
+git -C "$WORK/up" tag -d v1.0.6 >/dev/null
+
+# The branch moved after the merge (a later change of the fork). A merge
+# into the older commit misses it: the check refuses it, although the older
+# commit is a commit of the branch, because the first parent must be the
+# pinned base.
+git -C "$WORK/seed" checkout -q kubehz/age-only
+printf 'later\n' >"$WORK/seed/later.txt"
+git -C "$WORK/seed" add later.txt
+git -C "$WORK/seed" commit -q -m "a later change of the fork"
+git -C "$WORK/seed" push -q "$WORK/origin.git" kubehz/age-only
+BASE1=$(git -C "$WORK/origin.git" rev-parse kubehz/age-only)
+cp "$WORK/good.bundle" "$WORK/rt/sync/sync.bundle"
+fresh "$WORK/p12"
+verify "$WORK/p12" "$head" "$BASE1"
+if [[ $rc -eq 1 && "$OUT" == *"the first parent is ${BASE0}, but the base of this run is ${BASE1}"* ]]; then
+  pass "verify: a merge into an older commit of the branch fails (the first parent must be the pinned base)"
+else fail "verify stale base: rc=$rc $(short "$OUT" 5)"; fi
+# The test job merges into the pinned base, also when the branch moved after
+# the state job read it.
+reset_api
+checkout "$WORK/c5"
+step "Merge and test" "$WORK/c5" TAG=v1.0.3 FORK_SHA="$BASE0"
+if [[ "$(output rc)" == 3 && "$(git -C "$WORK/c5" rev-parse 'HEAD^1')" == "$BASE0" &&
+  "$(git -C "$WORK/c5" rev-parse origin/kubehz/age-only)" == "$BASE0" ]]; then
+  pass "test: the merge goes into the pinned base, not into the newer branch"
+else fail "test pinned: rc=$(output rc) $(short "$OUT" 5)"; fi
+
 # --- test: a conflict that needs a person ------------------------------------------
 reset_api
 checkout "$WORK/c2"
-step "Merge and test" "$WORK/c2" TAG=v1.0.2
+step "Merge and test" "$WORK/c2" TAG=v1.0.2 FORK_SHA="$BASE0"
 apply_rc=$(output rc)
 if [[ "$apply_rc" == 2 && ! -e "$WORK/c2/.git/MERGE_HEAD" && -z "$(git -C "$WORK/c2" status --porcelain)" ]] &&
   grep -qF -- '- `s.txt`' "$report"; then
@@ -411,13 +489,13 @@ else fail "conflict text: rc=$rc text=[$(itext test | head -n 6 | tr '\n' ' ')]"
 # --- test: the gates ------------------------------------------------------------------
 reset_api
 checkout "$WORK/c3"
-step "Merge and test" "$WORK/c3" TAG=v1.0.3
+step "Merge and test" "$WORK/c3" TAG=v1.0.3 FORK_SHA="$BASE0"
 if [[ "$(output rc)" == 3 ]] && grep -qF '`go test ./...` failed' "$report"; then
   pass "gates: a failed go test is exit 3"
 else fail "gates go test: rc=$(output rc) $(short "$OUT" 5)"; fi
 reset_api
 checkout "$WORK/c4"
-step "Merge and test" "$WORK/c4" TAG=v1.0.4
+step "Merge and test" "$WORK/c4" TAG=v1.0.4 FORK_SHA="$BASE0"
 if [[ "$(output rc)" == 3 ]] && grep -q 'the dependency gate found 1 packages' "$report"; then
   pass "gates: a cloud package in go list -deps is exit 3"
 else fail "gates deps: rc=$(output rc) $(short "$OUT" 5)"; fi
@@ -470,6 +548,12 @@ dump = yaml.safe_dump(test)
 for word in ("secrets.", "github.token", "GH_TOKEN", "GITHUB_TOKEN"):
     if word in dump:
         errors.append(f"{word} in the test job")
+if wf.get("cache-mode") != "none" or test.get("cache-mode") != "none":
+    errors.append("the workflow or the test job has access to the Actions cache")
+if "base_sha" in (test.get("outputs") or {}) or "fork_sha" in (test.get("outputs") or {}):
+    errors.append("the test job reports the base; the state job pins it")
+if test.get("env", {}).get("FORK_SHA") != "${{ needs.state.outputs.fork_sha }}":
+    errors.append("the test job does not merge into the base of the state job")
 setup = [s for s in test["steps"] if str(s.get("uses", "")).startswith("actions/setup-go@")]
 if len(setup) != 1 or setup[0].get("with", {}).get("cache") is not False:
     errors.append("setup-go in the test job saves a cache")
@@ -493,6 +577,11 @@ names = [s.get("name") for s in pub["steps"]]
 verify = names.index("Verify the merge")
 if "kubehz/verify-sync.sh" not in pub["steps"][verify]["run"]:
     errors.append("the check step does not run kubehz/verify-sync.sh")
+if pub.get("env", {}).get("FORK_SHA") != "${{ needs.state.outputs.fork_sha }}":
+    errors.append("the check does not take the base from the state job")
+for word in ("secrets.", "github.token", "GH_TOKEN", "GITHUB_TOKEN"):
+    if word in yaml.safe_dump(pub.get("env") or {}):
+        errors.append(f"{word} in the env of the publish job")
 first_token = min(i for i, s in enumerate(pub["steps"]) if "GH_TOKEN" in (s.get("env") or {}))
 if first_token < verify:
     errors.append("a step with the token comes before the check of the merge")
