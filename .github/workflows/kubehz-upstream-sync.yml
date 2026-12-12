@@ -146,7 +146,7 @@ jobs:
           if [ "${#tags[@]}" -eq 0 ]; then echo "::error title=upstream-sync::upstream has no release tag"; exit 1; fi
           base=""
           for ((i = ${#tags[@]} - 1; i >= 0; i--)); do
-            if git merge-base --is-ancestor "refs/tags/${tags[i]}" "origin/${TARGET_BRANCH}"; then base="${tags[i]}"; break; fi
+            if git merge-base --is-ancestor "refs/tags/${tags[i]}" "refs/remotes/origin/${TARGET_BRANCH}"; then base="${tags[i]}"; break; fi
           done
           if [ -z "$base" ]; then echo "::error title=upstream-sync::${TARGET_BRANCH} has no upstream release tag"; exit 1; fi
           tag="${INPUT_TAG:-${tags[${#tags[@]} - 1]}}"
@@ -157,15 +157,16 @@ jobs:
             echo "::error title=upstream-sync::upstream has no tag ${tag}"; exit 1
           fi
           # The base of the run: the test job merges into this commit, and the
-          # publish job requires it as the first parent of the merge.
-          fork_sha=$(git rev-parse "origin/${TARGET_BRANCH}")
+          # publish job requires it as the first parent of the merge. A full
+          # ref: an upstream tag with a similar name cannot shadow it.
+          fork_sha=$(git rev-parse --verify "refs/remotes/origin/${TARGET_BRANCH}^{commit}")
           echo "base=${base} target=${tag} fork=${fork_sha}"
           {
             echo "base=${base}"
             echo "fork_sha=${fork_sha}"
             echo "target=${tag}"
           } >> "$GITHUB_OUTPUT"
-          if git merge-base --is-ancestor "refs/tags/${tag}" "origin/${TARGET_BRANCH}"; then
+          if git merge-base --is-ancestor "refs/tags/${tag}" "refs/remotes/origin/${TARGET_BRANCH}"; then
             echo "${TARGET_BRANCH} has ${tag}: nothing to merge"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           elif [ "$(printf '%s\n' "$base" "$tag" | sort -V | tail -n1)" != "$tag" ]; then
@@ -350,7 +351,7 @@ jobs:
       - name: Verify the merge
         run: |
           set +e
-          BASE_REF="origin/${TARGET_BRANCH}" kubehz/verify-sync.sh "$TAG" "$RUNNER_TEMP/sync/sync.bundle" "$HEAD_SHA" "$FORK_SHA" > "$RUNNER_TEMP/verify.log" 2>&1
+          BASE_REF="refs/remotes/origin/${TARGET_BRANCH}" kubehz/verify-sync.sh "$TAG" "$RUNNER_TEMP/sync/sync.bundle" "$HEAD_SHA" "$FORK_SHA" > "$RUNNER_TEMP/verify.log" 2>&1
           rc=$?
           set -e
           cat "$RUNNER_TEMP/verify.log"

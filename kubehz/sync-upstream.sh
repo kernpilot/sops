@@ -37,7 +37,9 @@
 # Other:  an error (git, a bad tag, a tag that the branch has already).
 #
 # Environment:
-#   BASE_REF     the branch to merge into (default: origin/kubehz/age-only)
+#   BASE_REF     the branch to merge into, as a full ref (default:
+#                refs/remotes/origin/kubehz/age-only; a full ref, so that a
+#                tag or a branch with a similar name cannot shadow it)
 #   UPSTREAM     the upstream repository URL (default: getsops/sops)
 #   SYNC_REPORT  a file. The script adds a markdown summary to it.
 # The backticks in single quotes are markdown code spans for the report.
@@ -82,7 +84,7 @@ CONTRACT_TESTS=(TestExtractMetadataRejectsUnsupportedKeyTypes TestCreationRuleRe
 # The dependency gate of the merge guide.
 DEP_PATTERN='aws|cloud.google|azure|vault|grpc|protobuf|envoyproxy|opentelemetry|mongo'
 
-BASE_REF="${BASE_REF:-origin/kubehz/age-only}"
+BASE_REF="${BASE_REF:-refs/remotes/origin/kubehz/age-only}"
 UPSTREAM="${UPSTREAM:-https://github.com/getsops/sops.git}"
 git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$UPSTREAM"
 git fetch --quiet upstream "refs/tags/${NEW_TAG}:refs/tags/${NEW_TAG}"
@@ -94,7 +96,8 @@ if git merge-base --is-ancestor "refs/tags/${NEW_TAG}" "$BASE_REF"; then
 fi
 TAG_SHA=$(git rev-parse "refs/tags/${NEW_TAG}^{commit}")
 BRANCH="sync/${NEW_TAG}"
-TARGET_BRANCH="${BASE_REF#origin/}"
+TARGET_BRANCH="${BASE_REF#refs/remotes/}"
+TARGET_BRANCH="${TARGET_BRANCH#origin/}"
 
 STAGE="merge"
 git checkout -q -B "$BRANCH" "$BASE_REF"

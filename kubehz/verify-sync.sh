@@ -24,8 +24,11 @@
 #      reads from upstream itself.
 #   3. `git merge-tree` of the two parents: each path with a conflict is a
 #      path that kubehz/sync-upstream.sh resolves: a path that the fork
-#      removed (kubehz/trimmed-paths.sh), or go.mod or go.sum. A conflict on
-#      any other path fails.
+#      removed (kubehz/trimmed-paths.sh), or go.mod or go.sum. The paths come
+#      from the list of conflicted files and from each CONFLICT message. A
+#      conflict on any other path fails, and so does a conflict that names
+#      no path, or output that the script cannot read: the check fails
+#      closed.
 #   4. The tree of <commit> differs from the tree of that merge only by what
 #      sync-upstream.sh does after the merge: it deletes the paths that the
 #      fork removed, and it changes go.mod and go.sum (the side of upstream,
@@ -48,7 +51,9 @@
 # Exit 0: all checks pass. Exit 1: a check failed, or an error. The script
 #         prints the reason.
 # Environment:
-#   BASE_REF  the branch of the merge (default: origin/kubehz/age-only)
+#   BASE_REF  the branch of the merge, as a full ref (default:
+#             refs/remotes/origin/kubehz/age-only; a full ref, so that a
+#             tag or a branch with a similar name cannot shadow it)
 #   UPSTREAM  the upstream repository URL (default: getsops/sops)
 set -euo pipefail
 # sort and comm below must agree on the order.
@@ -91,7 +96,7 @@ base_commit="${4:-}"
 [[ "$want" =~ ^[0-9a-f]{40}$ ]] || fail "the commit of the test job is not a full commit id: '${want}'"
 [[ "$base_commit" =~ ^[0-9a-f]{40}$ ]] || fail "the base commit is not a full commit id: '${base_commit}'"
 cd "$(git rev-parse --show-toplevel)"
-BASE_REF="${BASE_REF:-origin/kubehz/age-only}"
+BASE_REF="${BASE_REF:-refs/remotes/origin/kubehz/age-only}"
 UPSTREAM="${UPSTREAM:-https://github.com/getsops/sops.git}"
 git rev-parse -q --verify "${BASE_REF}^{commit}" >/dev/null || fail "no ${BASE_REF}; fetch it first"
 
@@ -118,24 +123,42 @@ p2="${line[2]}"
 git merge-base --is-ancestor "$p1" "$BASE_REF" || fail "the first parent ${p1} is not a commit of ${BASE_REF}"
 [[ "$p2" == "$tag_commit" ]] || fail "the second parent is ${p2}, but upstream ${tag} is ${tag_commit}"
 
-# 3. The merge of the two parents, and its conflicts. With --name-only -z
-# the output is the tree, then one NUL-terminated name per conflicted path.
+# 3. The merge of the two parents, and its conflicts. With --name-only
+# --messages -z the output is: the tree, one name per conflicted file, an
+# empty entry, then each message as <count of paths>, the paths, the type
+# and the text. Exit 1 is a conflict.
 mrc=0
-git merge-tree --write-tree --no-messages --name-only -z "$p1" "$p2" >"$tmp/merge" 2>/dev/null || mrc=$?
+git merge-tree --write-tree --name-only --messages -z "$p1" "$p2" >"$tmp/merge" 2>/dev/null || mrc=$?
 [[ $mrc -le 1 ]] || fail "git merge-tree of the two parents failed (exit ${mrc})"
-expected=""
-conflicts=()
-while IFS= read -r -d '' entry; do
-  if [[ -z "$expected" ]]; then expected="$entry"; continue; fi
-  [[ -n "$entry" ]] || break
-  conflicts+=("$entry")
-done <"$tmp/merge"
+mapfile -d '' -t tok <"$tmp/merge"
+expected="${tok[0]:-}"
 [[ "$expected" =~ ^[0-9a-f]{40}$ ]] || fail "git merge-tree gave no tree"
+conflicts=()
+i=1
+while [[ $i -lt ${#tok[@]} && -n "${tok[i]}" ]]; do
+  conflicts+=("${tok[i]}")
+  i=$((i + 1))
+done
+i=$((i + 1))
+while [[ $i -lt ${#tok[@]} ]]; do
+  n="${tok[i]}"
+  [[ "$n" =~ ^[0-9]+$ && $((i + n + 2)) -lt ${#tok[@]} ]] || fail "git merge-tree gave a message that the check cannot read"
+  type="${tok[i + n + 1]}"
+  if [[ "$type" == *CONFLICT* ]]; then
+    [[ $n -gt 0 ]] || fail "git merge-tree reports a conflict that names no path (${type})"
+    conflicts+=("${tok[@]:i+1:n}")
+  fi
+  i=$((i + n + 3))
+done
+# A conflict (exit 1) must name at least one path: else the check cannot
+# classify it.
+[[ $mrc -eq 0 || ${#conflicts[@]} -gt 0 ]] || fail "git merge-tree reports a conflict that names no path"
 other=()
 for path in "${conflicts[@]}"; do
   allowed "$path" || other+=("$path")
 done
 if [[ ${#other[@]} -gt 0 ]]; then
+  mapfile -t other < <(printf '%s\n' "${other[@]}" | sort -u)
   say_list "the conflicts that the sync does not resolve:" "${other[@]}"
   fail "the merge of the two parents has ${#other[@]} conflicts outside the removed paths and go.mod and go.sum"
 fi

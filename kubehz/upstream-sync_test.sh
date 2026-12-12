@@ -216,6 +216,10 @@ short() { tail -n "${2:-3}" <<<"$1" | tr '\n' ' '; }
 at() { git -C "$1" cat-file -e "HEAD:$2" 2>/dev/null; }
 
 # --- state ------------------------------------------------------------------
+# Upstream has a tag named origin/kubehz/age-only (on v1.0.1). The state job
+# fetches all upstream tags; the full ref keeps the tag from shadowing the
+# base.
+git -C "$WORK/up" tag origin/kubehz/age-only 'v1.0.1^{commit}'
 reset_api
 checkout "$WORK/c0"
 step "Read the sync state" "$WORK/c0"
@@ -227,6 +231,10 @@ step "Read the sync state" "$WORK/c0" INPUT_TAG=v1.0.0
 if [[ $rc -eq 0 && "$(output skip)" == true ]]; then pass "state: a tag that kubehz/age-only has is skipped"; else fail "state skip: rc=$rc"; fi
 step "Read the sync state" "$WORK/c0" INPUT_TAG=v1.0.5-rc.1
 if [[ $rc -ne 0 && "$OUT" == *"not a vX.Y.Z tag"* ]]; then pass "state: an rc tag is refused"; else fail "state rc tag: rc=$rc $(short "$OUT")"; fi
+if [[ "$(git -C "$WORK/c0" rev-parse -q --verify refs/tags/origin/kubehz/age-only)" == "$(git -C "$WORK/up" rev-parse 'v1.0.1^{commit}')" ]]; then
+  pass "state: the upstream tag origin/kubehz/age-only was fetched and did not shadow the base (pinned above)"
+else fail "state: the tag was not fetched; the shadow case did not run"; fi
+git -C "$WORK/up" tag -d origin/kubehz/age-only >/dev/null
 
 ago() { date -u -d "$1 days ago" +%Y-%m-%dT%H:%M:%SZ; }
 pr_json() {
@@ -256,6 +264,10 @@ git -C "$WORK/origin.git" update-ref -d refs/heads/sync/v1.0.4
 # --- test: rule 1 and go.mod, resolved by the script, and the bundle ------------
 reset_api
 checkout "$WORK/c1"
+# A local tag named origin/kubehz/age-only (on v1.0.1) must not shadow the
+# base of the merge: with it, a short name would say that the branch has
+# v1.0.1 already.
+git -C "$WORK/c1" fetch -q "$WORK/up" 'refs/tags/v1.0.1:refs/tags/origin/kubehz/age-only'
 step "Merge and test" "$WORK/c1" TAG=v1.0.1 FORK_SHA="$BASE0"
 report="$WORK/rt/sync/report.md"
 base_sha="$BASE0"
@@ -290,6 +302,8 @@ verify() {
   step "Verify the merge" "$1" TAG="${TAG_V:-v1.0.1}" HEAD_SHA="$2" FORK_SHA="${3:-$base_sha}"
 }
 fresh "$WORK/p1"
+# The same tag on the runner of the publish job: the check reads the full ref.
+git -C "$WORK/p1" fetch -q "$WORK/up" 'refs/tags/v1.0.1:refs/tags/origin/kubehz/age-only'
 verify "$WORK/p1" "$head"
 if [[ $rc -eq 0 && "$(git -C "$WORK/p1" rev-parse refs/kubehz-sync/tested)" == "$head" && -z "$(itext publish)" &&
   "$OUT" == *"verify-sync: OK"* ]]; then
@@ -446,6 +460,40 @@ if [[ $rc -eq 1 && "$(grep -c '^::warning' <<<"$OUT")" -eq 0 && "$OUT" == *"remo
 else fail "verify escape: rc=$rc $(grep -n '::' <<<"$OUT" | head -n 5 | tr '\n' ' ')"; fi
 git -C "$WORK/up" tag -d v1.0.6 >/dev/null
 
+# git merge-tree reports a conflict that the check cannot classify to a
+# path. A git wrapper on PATH answers merge-tree with the real tree and a
+# crafted rest, exit 1: (a) no conflicted file and no message, (b) a
+# CONFLICT message with no path, (c) a message that is cut short. The good
+# merge must fail in each case: the check fails closed.
+REAL_GIT=$(command -v git)
+mkdir -p "$WORK/bin-mt"
+cat >"$WORK/bin-mt/git" <<EOF
+#!/bin/bash
+if [[ "\$1" == merge-tree ]]; then
+  tree=\$("$REAL_GIT" merge-tree --write-tree --no-messages "\${@: -2}" | head -n1)
+  case "\$MT_MODE" in
+    a) printf '%s\\0\\0' "\$tree" ;;
+    b) printf '%s\\0\\0%s\\0%s\\0%s\\0' "\$tree" 0 'CONFLICT (unknown)' 'CONFLICT (unknown): no path' ;;
+    c) printf '%s\\0go.mod\\0\\0%s\\0%s\\0' "\$tree" 2 go.mod ;;
+  esac
+  exit 1
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WORK/bin-mt/git"
+for c in "a|names no path" "b|names no path (CONFLICT (unknown))" "c|a message that the check cannot read"; do
+  cp "$WORK/good.bundle" "$WORK/rt/sync/sync.bundle"
+  fresh "$WORK/pm"
+  reset_api
+  step "Verify the merge" "$WORK/pm" TAG=v1.0.1 HEAD_SHA="$head" FORK_SHA="$base_sha" MT_MODE="${c%%|*}" \
+    PATH="$WORK/bin-mt:$WORK/bin:$PATH"
+  if [[ $rc -eq 1 && "$OUT" == *"${c#*|}"* && "$(itext publish)" == *"did not accept the merge commit"* ]]; then
+    pass "verify: an unclassified conflict fails closed (${c%%|*}: ${c#*|})"
+  else fail "verify unclassified ${c%%|*}: rc=$rc $(short "$OUT" 4)"; fi
+done
+# The wrapper passes the real output through in no case above; the good
+# merge without it still passes (checked at the top of this block).
+
 # The branch moved after the merge (a later change of the fork). A merge
 # into the older commit misses it: the check refuses it, although the older
 # commit is a commit of the branch, because the first parent must be the
@@ -468,7 +516,7 @@ reset_api
 checkout "$WORK/c5"
 step "Merge and test" "$WORK/c5" TAG=v1.0.3 FORK_SHA="$BASE0"
 if [[ "$(output rc)" == 3 && "$(git -C "$WORK/c5" rev-parse 'HEAD^1')" == "$BASE0" &&
-  "$(git -C "$WORK/c5" rev-parse origin/kubehz/age-only)" == "$BASE0" ]]; then
+  "$(git -C "$WORK/c5" rev-parse refs/remotes/origin/kubehz/age-only)" == "$BASE0" ]]; then
   pass "test: the merge goes into the pinned base, not into the newer branch"
 else fail "test pinned: rc=$(output rc) $(short "$OUT" 5)"; fi
 

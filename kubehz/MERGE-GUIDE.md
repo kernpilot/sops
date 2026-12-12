@@ -172,7 +172,8 @@ UTC, and by hand (an explicit tag, and a dry run). It needs Actions on and
   one that the test job reported, its parents the pinned commit of
   `kubehz/age-only` (not an older one) and the upstream tag. Each conflict
   of `git merge-tree` of the two parents must be on a removed path or on
-  `go.mod` or `go.sum`, the tree must be the tree of that merge except the
+  `go.mod` or `go.sum` (a conflict that names no path fails), the tree must
+  be the tree of that merge except the
   removed paths and `go.mod` and `go.sum`, and no changed file may keep a
   conflict marker. `go.mod` must keep its module line and get no new
   replace directive. Only the steps after that check get the token. Then
