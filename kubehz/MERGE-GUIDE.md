@@ -13,7 +13,10 @@ backend except age removed. The module path in `go.mod` is unchanged:
 directive, so the import paths in their code stay upstream's.
 
 `main` is upstream's `main`. Do not push to it. All fork work happens on
-`kubehz/age-only`.
+`kubehz/age-only`. The default branch of the repository must be
+`kubehz/age-only`: GitHub starts the schedule of the sync job (below) from
+the default branch only, and Dependabot reads the dependency graph of the
+default branch.
 
 ## Why
 
@@ -45,6 +48,7 @@ Directories, relative to the repository root:
 | `stores/dotenv/`, `stores/ini/` | the two stores lok8s does not read |
 | `keyservice/keyservice.proto`, `keyservice/*.pb.go` | the gRPC key service transport |
 | `functional-tests/`, `rust-toolchain.toml` | the Rust tests that drive the CLI |
+| `.github/workflows/*` (not the `kubehz-*` files) | upstream's CI and release workflows |
 
 Edits inside packages that stay:
 
@@ -64,10 +68,14 @@ Edits inside packages that stay:
 | `version/version.go` | `PrintVersion` (the `urfave/cli` command) is gone. `Version` and `AIsNewerThanB` stay. |
 | `README.rst` | A note at the top says what this fork is and points here. The rest of the file is upstream's. |
 
-Kept untouched on purpose: `.github/workflows/*`, `Makefile`,
-`.goreleaser.yaml` and `docs/`. They still describe the upstream CLI and
-its release. GitHub Actions are disabled on the fork, so none of the
-workflows run. Taking upstream's side for them in a merge is always
+Upstream's workflows are removed because GitHub runs them when Actions is
+on: `release.yml` would start on each `v*-age.*` tag, and `codeql.yml` and
+`docs.yml` have a schedule. They build and test the upstream CLI, which the
+fork does not have. The workflows of the fork are named `kubehz-*`.
+
+Kept untouched on purpose: `Makefile`, `.goreleaser.yaml`,
+`.github/dependabot.yaml` and `docs/`. They still describe the upstream CLI
+and its release. Taking upstream's side for them in a merge is always
 correct.
 
 Tests: `config/config_test.go` and `stores/metadata_test.go` were rewritten
@@ -108,7 +116,8 @@ Resolve the conflicts with these rules:
 1. Deleted directories come back as "added by them". Delete them again:
    `git rm -r kms gcpkms azkv hckms hcvault pgp publish audit stores/dotenv stores/ini functional-tests`
    and every file under `cmd/sops/` except `common/`, `formats/`, `codes/`.
-   Delete `keyservice/keyservice.proto` and `keyservice/*.pb.go`.
+   Delete `keyservice/keyservice.proto` and `keyservice/*.pb.go`, and each
+   file under `.github/workflows/` that is not a `kubehz-*` file.
 2. For the files in the second table above, take upstream's side for
    everything outside the described trim, then re-apply the trim. The trim
    is small in every file; reading the fork's version next to upstream's
@@ -139,6 +148,57 @@ go list -deps ./... | grep -cE 'aws|cloud.google|azure|vault|grpc|protobuf|envoy
 Tag the result `v3.X.Y-age.N` (annotated), where `N` starts at 1 for each
 upstream version and increases for a re-release on the same base. Push the
 branch and the tag. Do not push `main`.
+
+## The weekly sync job
+
+`.github/workflows/kubehz-upstream-sync.yml` runs each Tuesday at 05:53
+UTC, and by hand (an explicit tag, and a dry run). It needs Actions on and
+`kubehz/age-only` as the default branch.
+
+- The `test` job: `kubehz/sync-upstream.sh <tag>` makes `sync/<tag>` from
+  `kubehz/age-only` and merges the newest upstream release tag. It does
+  rule 1 above (it removes again each path that the fork removed, the list
+  is in `kubehz/trimmed-paths.sh`), takes upstream's side for `go.mod` and
+  `go.sum` and runs `go mod tidy`. Any other conflict stops it. Then it
+  checks that the files of the fork are the same and that the three
+  contract tests exist, and runs the commands above (gofmt, go vet, go
+  test, the dependency gate). You can run the same script on a
+  workstation. These commands run upstream code, so this job has read
+  access only, no secret and no access to the Actions cache. It merges into
+  the commit of `kubehz/age-only` that the first job of the run pinned, and
+  keeps the merge commit as a git bundle.
+- The `publish` job, on a new runner: `kubehz/verify-sync.sh` checks the
+  bundle with git objects only (no checkout, no go). The commit must be the
+  one that the test job reported, its parents the pinned commit of
+  `kubehz/age-only` (not an older one) and the upstream tag. Each conflict
+  of `git merge-tree` of the two parents must be on a removed path or on
+  `go.mod` or `go.sum` (a conflict that names no path fails), the tree must
+  be the tree of that merge except the
+  removed paths and `go.mod` and `go.sum`, and no changed file may keep a
+  conflict marker. `go.mod` must keep its module line and get no new
+  replace directive. Only the steps after that check get the token. Then
+  the job pushes `sync/<tag>` and opens a PR into
+  `kubehz/age-only`. The PR waits for a person: read the upstream changes
+  to the files of the second table (rules 2 to 5) and the diff of `go.mod`
+  and `go.sum`, merge it as a merge commit, tag it, and bump lok8s.
+- A conflict, a failed check, gate or verification, a refused push or PR,
+  a sync PR that is open for 14 days or more, and a failed job: a comment
+  on the one issue of the job (title "upstream-sync: the weekly sync needs
+  a hand", label `ci-red:upstream-sync`), and a failed run. A maintainer
+  watches both. The job uses an open issue only when `github-actions[bot]`
+  opened it and its body starts with the marker
+  `<!-- kubehz-upstream-sync -->`. While issues are off on this repository,
+  the failed run is the only signal, and the job summaries have the report.
+
+The push and the PR use the secret `UPSTREAM_SYNC_TOKEN` when it is set,
+else `GITHUB_TOKEN`. The `permissions:` of a job do not limit a personal
+access token: make `UPSTREAM_SYNC_TOKEN` a fine-grained token for this
+repository only, with Contents and Pull requests write. A token without the
+Workflows permission cannot push upstream commits that change
+`.github/workflows`, and `GITHUB_TOKEN` cannot open a PR while "Allow
+GitHub Actions to create and approve pull requests" is off. The job then
+opens an issue with the step to do by hand. `kubehz/upstream-sync_test.sh`
+tests the job against a fake origin, a fake upstream and a stub of the API.
 
 ## How lo consumes it
 
