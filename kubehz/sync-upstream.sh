@@ -6,16 +6,18 @@
 #   kubehz/sync-upstream.sh v3.14.0             # makes sync/v3.14.0: kubehz/age-only + the merge
 #   kubehz/sync-upstream.sh --no-test v3.14.0   # the merge and the checks, not the Go gates
 #
-# The kubehz-upstream-sync workflow runs it each week with the newest
-# upstream release tag. When it exits 0, the workflow pushes sync/<tag> and
-# opens a pull request into kubehz/age-only.
+# The test job of the kubehz-upstream-sync workflow runs it each week with
+# the newest upstream release tag. The gates run upstream code, so that job
+# has no write token. When the script exits 0, the job keeps the merge
+# commit as a git bundle. The publish job checks it (kubehz/verify-sync.sh),
+# then pushes sync/<tag> and opens a pull request into kubehz/age-only.
 #
 # The script resolves only the conflicts that the merge guide makes
 # mechanical:
 #   rule 1   a path that the fork removed comes back (a conflict, or a new
 #            file from upstream): the script removes it again. The removed
-#            paths are in is_trimmed below. Upstream's workflows are removed
-#            too: GitHub would run them when Actions is on.
+#            paths are in kubehz/trimmed-paths.sh. Upstream's workflows are
+#            removed too: GitHub would run them when Actions is on.
 #   go.mod   go.mod and go.sum take upstream's side. Then `go mod tidy`
 #            drops each module that only the removed code needed.
 # Any other conflict stops the script for a person (rules 2 to 5).
@@ -42,6 +44,7 @@
 # shellcheck disable=SC2016
 set -euo pipefail
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
 TEST=true
 NEW_TAG=""
 while [[ $# -gt 0 ]]; do
@@ -71,18 +74,8 @@ on_exit() {
 trap on_exit EXIT
 
 # is_trimmed <path>: the path is one that the fork removed (rule 1).
-is_trimmed() {
-  case "$1" in
-    kms/* | gcpkms/* | azkv/* | hckms/* | hcvault/* | pgp/* | publish/* | audit/*) return 0 ;;
-    stores/dotenv/* | stores/ini/* | functional-tests/* | rust-toolchain.toml) return 0 ;;
-    keyservice/keyservice.proto | keyservice/*.pb.go) return 0 ;;
-    cmd/sops/common/* | cmd/sops/formats/* | cmd/sops/codes/*) return 1 ;;
-    cmd/sops/*) return 0 ;;
-    .github/workflows/kubehz-*) return 1 ;;
-    .github/workflows/*) return 0 ;;
-  esac
-  return 1
-}
+# shellcheck source=kubehz/trimmed-paths.sh
+source "$HERE/trimmed-paths.sh"
 # The tests of the behaviour contract (MERGE-GUIDE.md).
 CONTRACT_TESTS=(TestExtractMetadataRejectsUnsupportedKeyTypes TestCreationRuleRejectsUnsupportedKeyTypes
   TestServerRejectsUnsupportedKeyType)
